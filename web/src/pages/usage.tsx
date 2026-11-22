@@ -497,6 +497,7 @@ const ENDPOINT_NAMES: Record<string, string> = {
   audio_speech: 'Speech',
   audio_transcription: 'Transcription',
   music: 'Music',
+  embeddings: 'Embeddings',
 }
 const UNIT_NAMES: Record<string, string> = { image: 'image', second: 's', '1k_chars': '1k chars', song: 'song' }
 

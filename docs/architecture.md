@@ -185,6 +185,7 @@ are never compared in isolation:
 | audio_speech | 1 000 characters |
 | audio_transcription | 60 seconds |
 | music | 1 song |
+| embeddings | 4 000 input tokens |
 
 `in·(1−0.7)·P_in + in·0.7·P_cr + out·P_out`, divided by 1e6. Promo and scheduled price changes are
 applied first, so a running promo lowers the number. Cache write is displayed but not ranked on: only
@@ -292,7 +293,7 @@ them all and reports the moment of the last run.
 |---|---|
 | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | chat, passed through as-is (OpenAI chat, OpenAI Responses, Anthropic messages) |
 | `POST /v1/systemone` | System One, passed through as-is |
-| `POST /v1/images/*`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/videos`, `/v1/music` | media, passed through |
+| `POST /v1/images/*`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/videos`, `/v1/music`, `/v1/embeddings` | media and embeddings, passed through |
 | `POST /v1/x/search` | the X search, passed through as-is to the key the client keeps for that service |
 | `GET /v1/videos/{id}` | a video job, always through the key that created it |
 | `GET /v1/models`, `/v1/models/{id}` | the client's presets plus the real models in its pools, with their catalogue prices |

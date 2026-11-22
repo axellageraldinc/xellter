@@ -258,7 +258,7 @@ func modalities(m *catalog.Model) string {
 	if m.Vision {
 		out = append(out, "image")
 	}
-	if m.Endpoint != "chat" && m.Endpoint != "systemone" {
+	if !tokenBilled(m.Endpoint) {
 		out = []string{m.Endpoint}
 	}
 	return strings.Join(out, "+")

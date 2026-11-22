@@ -39,6 +39,7 @@ const KIND_ICON: Record<string, string> = {
   audio_transcription: 'R',
   music: 'M',
   systemone: 'O',
+  embeddings: 'E',
 }
 
 /**

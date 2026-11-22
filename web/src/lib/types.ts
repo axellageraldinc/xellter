@@ -10,6 +10,7 @@ export type Category =
   | 'audio_transcription'
   | 'music'
   | 'systemone'
+  | 'embeddings'
 
 export type Option = { value: string; label: string }
 

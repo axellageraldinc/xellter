@@ -39,7 +39,7 @@ var optimizationLabel = map[string]string{
 
 var categoryLabel = map[string]string{
 	"chat": "Text", "images": "Image", "videos": "Video", "audio_speech": "Text to speech",
-	"audio_transcription": "Speech to text", "music": "Music", "systemone": "System One",
+	"audio_transcription": "Speech to text", "music": "Music", "systemone": "System One", "embeddings": "Embedding",
 }
 
 // presetLabel is what the panel calls a preset's kind: the category's label, or "Voice Conversation" for the chat preset of

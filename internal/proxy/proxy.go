@@ -307,7 +307,7 @@ func priceOf(m *catalog.Model, now time.Time) *pricing {
 	if m == nil {
 		return nil
 	}
-	if m.Endpoint == "chat" || m.Endpoint == "systemone" {
+	if tokenBilled(m.Endpoint) {
 		// A chat model is priced per token: input, output and the cache read. The
 		// unit lines of the catalogue do not say which is which, so the three
 		// fields are used instead. The catalogue holds Rupiah per 1M tokens; the
@@ -948,7 +948,7 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cl *config.Client
 		row.Billing = "payg"
 	}
 	row.CatalogCost = s.cost(cl, at, plan, body, u, covered, now, snap)
-	if ep := at.Model.Endpoint; ep != "chat" && ep != "systemone" {
+	if ep := at.Model.Endpoint; !tokenBilled(ep) {
 		_, _, row.Units = mediaUnits(at.Model, body)
 		row.Unit = unitOf(ep)
 		if ep == "audio_speech" {
@@ -984,7 +984,7 @@ func (s *Server) cost(cl *config.Client, at route.Attempt, plan *route.Plan, b *
 		return 0
 	}
 	var c float64
-	if m.Endpoint == "chat" || m.Endpoint == "systemone" {
+	if tokenBilled(m.Endpoint) {
 		c = usageCost(m, u.in, u.out, u.cached, at.Key.FreeCache(m, snap, now), now)
 	} else {
 		unit, variant, n := mediaUnits(m, b)
@@ -1353,3 +1353,9 @@ func (b *replayBody) Read(p []byte) (int, error) {
 }
 
 func (b *replayBody) Close() error { return b.rest.Close() }
+
+// tokenBilled reports whether a catalog endpoint is priced per token (input, and output where it has any) rather
+// than per media unit. An embedding model is token-billed on its input.
+func tokenBilled(endpoint string) bool {
+	return endpoint == "chat" || endpoint == "systemone" || endpoint == "embeddings"
+}

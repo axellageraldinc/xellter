@@ -174,6 +174,11 @@ func TestRefCostUsesTheReferenceRequestOfEachCategory(t *testing.T) {
 			t.Errorf("%s: got %v %v, want %v", category, got, ok, want[category])
 		}
 	}
+	// an embedding is token-billed on its input only: 4000 tokens of the input price
+	emb := &catalog.Model{ID: "e", Endpoint: "embeddings", InIDR: 1000}
+	if got, ok := RefCost(emb, "embeddings", now); !ok || got != 4 {
+		t.Errorf("embeddings: got %v %v, want 4", got, ok)
+	}
 	// no usable price is reported as unknown, not as free
 	if _, ok := RefCost(&catalog.Model{ID: "x", Endpoint: "chat"}, "chat", now); ok {
 		t.Fatal("a model with no price must be unknown")

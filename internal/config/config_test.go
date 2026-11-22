@@ -31,7 +31,7 @@ func TestMinimalYAMLWorksAndDefaultsFill(t *testing.T) {
 func TestPresetNamesCoverEveryCategory(t *testing.T) {
 	want := map[string]string{
 		"chat": "text", "images": "image", "videos": "video", "audio_speech": "tts",
-		"audio_transcription": "stt", "music": "music", "systemone": "systemone",
+		"audio_transcription": "stt", "music": "music", "systemone": "systemone", "embeddings": "embedding",
 	}
 	if len(Categories) != len(want) {
 		t.Fatalf("categories: %v", Categories)

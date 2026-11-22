@@ -85,6 +85,7 @@ Balanced. The name is the model the app asks for, so it is yours to choose (ADR 
 | audio_speech | `tts` | `/v1/audio/speech` |
 | audio_transcription | `stt` | `/v1/audio/transcriptions` |
 | music | `music` | `/v1/music` |
+| embeddings | `embedding` | `/v1/embeddings` |
 | systemone | `systemone` | kenari's System One models; no API path is mapped to this category yet, so it cannot serve `/v1/chat/completions` |
 
 **One preset per category.** The category is the limit, not the name: a second text preset cannot

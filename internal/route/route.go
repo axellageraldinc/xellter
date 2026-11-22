@@ -740,6 +740,8 @@ func modalityOfPath(p string) string {
 		return "videos"
 	case strings.HasPrefix(p, "/v1/music"):
 		return "music"
+	case strings.HasPrefix(p, "/v1/embeddings"):
+		return "embeddings"
 	}
 	return ""
 }

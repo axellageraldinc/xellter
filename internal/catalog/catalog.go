@@ -42,7 +42,7 @@ type Line struct {
 type Model struct {
 	ID        string   `json:"id"`
 	Owner     string   `json:"owner"`
-	Endpoint  string   `json:"endpoint"` // chat | images | videos | audio_speech | audio_transcription | music | other
+	Endpoint  string   `json:"endpoint"` // chat | images | videos | audio_speech | audio_transcription | music | embeddings | other
 	Endpoints []string `json:"endpoints"`
 	Context   int      `json:"context"`
 	Free      bool     `json:"free"`
@@ -356,6 +356,9 @@ func (k *Kenari) Fetch(ctx context.Context) (*Snapshot, error) {
 		m.Endpoint = "other"
 		if len(r.Endpoints) > 0 {
 			m.Endpoint = r.Endpoints[0]
+			if m.Endpoint == "embedding" { // kenari may name it either way; the rest of xellter says "embeddings"
+				m.Endpoint = "embeddings"
+			}
 		}
 		for _, in := range r.Modalities.Input {
 			if in == "image" {

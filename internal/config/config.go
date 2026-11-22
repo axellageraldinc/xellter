@@ -243,7 +243,7 @@ type Client struct {
 // category says what kind of model it serves; a client may hold any number of
 // presets of one category as long as their names differ (ADR 0045).
 type Preset struct {
-	Category     string   `yaml:"category" json:"category"`         // chat | images | videos | audio_speech | audio_transcription | music | systemone
+	Category     string   `yaml:"category" json:"category"`         // chat | images | videos | audio_speech | audio_transcription | music | systemone | embeddings
 	Optimization string   `yaml:"optimization" json:"optimization"` // cheapest | balanced | best_quality | fastest
 	Models       []string `yaml:"models" json:"models"`             // the pool, chosen in the panel
 	// Excluded are free or discounted models the owner unticked: xellter does not add them to this preset
@@ -274,7 +274,7 @@ func (p Preset) IsAutoAdd() bool { return p.AutoAdd == nil || *p.AutoAdd }
 const VoicePreset = "voice-conversation"
 
 // Categories are the endpoint kinds a preset can serve, in display order.
-var Categories = []string{"chat", "images", "videos", "audio_speech", "audio_transcription", "music", "systemone"}
+var Categories = []string{"chat", "images", "videos", "audio_speech", "audio_transcription", "music", "systemone", "embeddings"}
 
 // KeyCapabilities are the kenari services a key may be dedicated to. A key with
 // a capability serves that service only; it is never probed and never used for
@@ -286,7 +286,7 @@ var KeyCapabilities = []string{"search"}
 func PresetName(category string) string {
 	return map[string]string{
 		"chat": "text", "images": "image", "videos": "video", "audio_speech": "tts",
-		"audio_transcription": "stt", "music": "music", "systemone": "systemone",
+		"audio_transcription": "stt", "music": "music", "systemone": "systemone", "embeddings": "embedding",
 	}[category]
 }
 

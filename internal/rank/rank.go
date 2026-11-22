@@ -55,6 +55,7 @@ var categoryArenas = map[string]map[string]float64{
 	"audio_speech":        nil, // no public benchmark: cost only, marked unranked
 	"music":               nil,
 	"systemone":           nil,
+	"embeddings":          nil, // no public benchmark wired in: cost only, marked unranked
 }
 
 // Inputs is everything a ranking run needs.
@@ -298,6 +299,13 @@ func RefCost(m *catalog.Model, category string, now time.Time) (float64, bool) {
 		return 0, true
 	}
 	switch category {
+	case "embeddings":
+		// Input tokens only: an embedding has no output.
+		in, _, _ := m.Effective(now, 0)
+		if in == 0 {
+			return 0, false
+		}
+		return refInTok * in / 1e6, true
 	case "chat", "systemone":
 		in, out, cached := m.Effective(now, 0)
 		if in == 0 && out == 0 {

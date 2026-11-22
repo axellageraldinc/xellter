@@ -163,6 +163,7 @@ a chat preset called "Voice Conversation" with the fixed name `voice-conversatio
 | `audio_speech` | `tts` | `/v1/audio/speech` |
 | `audio_transcription` | `stt` | `/v1/audio/transcriptions` |
 | `music` | `music` | `/v1/music` |
+| `embeddings` | `embedding` | `/v1/embeddings` |
 | `systemone` | `systemone` | `/v1/systemone`, and the chat paths |
 
 | key | meaning |
