@@ -13,6 +13,5 @@ wired in, so ranking is price only and every model is `unranked` (Best Quality l
 4000 input tokens. A catalog endpoint spelled `embedding` is read as `embeddings`.
 
 ## Consequences
-- kenari lists no embedding model in `/v1/models` as of 2026-11-22, so the pool stays empty until it does (its
-  `/v1/embeddings` path exists and answers 401 without a key).
+- Models come from kenari's `/v1/models?modality=embedding` listing (not the default one), priced per 1M input tokens.
 - Embedding spend is logged without a unit, so the saved-cost card counts it on the text side.

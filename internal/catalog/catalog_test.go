@@ -119,3 +119,25 @@ type kvMap map[string]string
 
 func (m kvMap) KVGet(k string) string { return m[k] }
 func (m kvMap) KVSet(k, v string)     { m[k] = v }
+
+// Embedding models come from the ?modality=embedding listing and are priced per 1M input tokens.
+func TestFetchReadsEmbeddingModels(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("modality") == "embedding" {
+			io.WriteString(w, `{"data":[{"id":"bge-m3","endpoints":["embeddings"],"modality":"embedding","pricing":{"free":false,"input":250000000}}]}`)
+			return
+		}
+		io.WriteString(w, `{"data":[{"id":"m","endpoints":["chat"],"pricing":{"free":false,"input":1000000,"output":2000000}}]}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	k := &Kenari{BaseURL: srv.URL, UA: "xellter-test", HTTP: srv.Client()}
+	s, err := k.Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Models["bge-m3"]; m == nil || m.Endpoint != "embeddings" || m.InIDR != 250 {
+		t.Fatalf("embedding model: %+v", m)
+	}
+}

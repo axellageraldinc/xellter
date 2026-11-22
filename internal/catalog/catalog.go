@@ -396,17 +396,20 @@ func (k *Kenari) Fetch(ctx context.Context) (*Snapshot, error) {
 		s.Models[m.ID] = m
 	}
 
-	// System One models live on their own catalog endpoint and are a preset category of their own (the sixth).
-	// They are not chat models: nothing here mixes them into the chat pool.
-	var sys struct {
-		Data []rawModel `json:"data"`
-	}
-	if err := k.get(ctx, "/v1/models?modality=systemone", &sys); err == nil {
+	// System One and embedding models live on their own catalog listings (?modality=) and are preset categories of
+	// their own. They are not chat models: nothing here mixes them into the chat pool. Both are priced per token.
+	for _, side := range []struct{ query, endpoint string }{{"systemone", "systemone"}, {"embedding", "embeddings"}} {
+		var sys struct {
+			Data []rawModel `json:"data"`
+		}
+		if err := k.get(ctx, "/v1/models?modality="+side.query, &sys); err != nil {
+			continue
+		}
 		for _, r := range sys.Data {
 			if _, taken := s.Models[r.ID]; taken {
 				continue
 			}
-			m := &Model{ID: r.ID, Owner: r.OwnedBy, Endpoint: "systemone", Endpoints: []string{"systemone"},
+			m := &Model{ID: r.ID, Owner: r.OwnedBy, Endpoint: side.endpoint, Endpoints: []string{side.endpoint},
 				Free: r.Pricing.Free || strings.HasSuffix(r.ID, ":free"), Context: r.ContextLength}
 			if r.Pricing.Input != nil {
 				m.InIDR = *r.Pricing.Input / micro

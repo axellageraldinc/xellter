@@ -504,6 +504,7 @@ const UNIT_NAMES: Record<string, string> = { image: 'image', second: 's', '1k_ch
 /** priceHint is a model's price in one short phrase. */
 function priceHint(m: PickerModel): string {
   if (m.free) return 'free'
+  if (m.in_idr && !m.out_idr) return `Rp ${idr(m.in_idr)} per 1M`
   if (m.in_idr || m.out_idr) return `Rp ${idr(m.in_idr)} / ${idr(m.out_idr)} per 1M`
   const l = [...(m.lines ?? [])].sort((a, b) => a.idr - b.idr)[0]
   return l ? `from Rp ${idr(l.idr)} / ${UNIT_NAMES[l.unit] ?? l.unit}` : ''
