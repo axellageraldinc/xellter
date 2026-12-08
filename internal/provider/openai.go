@@ -62,17 +62,26 @@ type openAIModelRow struct {
 		Input []string `json:"input"`
 	} `json:"modalities"`
 	Pricing *struct {
+		Currency   string  `json:"currency"`
+		Unit       string  `json:"unit"`
 		Free       bool    `json:"free"`
 		Input      float64 `json:"input"`
 		Output     float64 `json:"output"`
 		CacheRead  float64 `json:"cache_read"`
 		CacheWrite float64 `json:"cache_write"`
 		Lines      []struct {
-			Unit    string  `json:"unit"`
-			Variant string  `json:"variant"`
-			USD     float64 `json:"usd"`
+			Unit     string  `json:"unit"`
+			Variant  string  `json:"variant"`
+			USD      float64 `json:"usd"`
+			MicroIDR float64 `json:"micro_idr"`
 		} `json:"lines"`
 	} `json:"pricing"`
+	PricingLines []struct {
+		Unit     string  `json:"unit"`
+		Variant  string  `json:"variant"`
+		USD      float64 `json:"usd"`
+		MicroIDR float64 `json:"micro_idr"`
+	} `json:"pricing_lines"`
 }
 
 func (a openaiAdapter) fetchModelsPath(ctx context.Context, hc *http.Client, conn Conn, path string) ([]openAIModelRow, error) {
@@ -165,13 +174,27 @@ func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn C
 			if r.Pricing.Free {
 				m.Free = true
 			}
-			m.InUSD = r.Pricing.Input
-			m.OutUSD = r.Pricing.Output
-			m.CachedUSD = r.Pricing.CacheRead
-			m.CacheWriteUSD = r.Pricing.CacheWrite
+			m.InUSD = normalizePriceUSD(r.Pricing.Input, r.Pricing.Currency, r.Pricing.Unit)
+			m.OutUSD = normalizePriceUSD(r.Pricing.Output, r.Pricing.Currency, r.Pricing.Unit)
+			m.CachedUSD = normalizePriceUSD(r.Pricing.CacheRead, r.Pricing.Currency, r.Pricing.Unit)
+			m.CacheWriteUSD = normalizePriceUSD(r.Pricing.CacheWrite, r.Pricing.Currency, r.Pricing.Unit)
 			for _, l := range r.Pricing.Lines {
-				m.Lines = append(m.Lines, catalog.Line{Unit: l.Unit, Variant: l.Variant, USD: l.USD})
+				usd := l.USD
+				if usd == 0 && l.MicroIDR > 0 {
+					usd = normalizePriceUSD(l.MicroIDR, "IDR", "micro_idr")
+				}
+				m.Lines = append(m.Lines, catalog.Line{Unit: l.Unit, Variant: l.Variant, USD: usd})
 			}
+		}
+		for _, l := range r.PricingLines {
+			if l.Unit == "" || l.Unit == "token_1m" {
+				continue
+			}
+			usd := l.USD
+			if usd == 0 && l.MicroIDR > 0 {
+				usd = normalizePriceUSD(l.MicroIDR, "IDR", "micro_idr")
+			}
+			m.Lines = append(m.Lines, catalog.Line{Unit: l.Unit, Variant: l.Variant, USD: usd})
 		}
 		if p, ok := lookupOpenAIPrice(r.ID); ok {
 			if m.InUSD == 0 && m.OutUSD == 0 && !m.Free {
@@ -214,6 +237,36 @@ func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn C
 		}
 	}
 	return snap, nil
+}
+
+// currencyPerUSD maps non-USD ISO currency codes to approximate units per 1 USD
+// for normalizing provider catalog prices into canonical USD.
+var currencyPerUSD = map[string]float64{
+	"IDR": 17500.0,
+	"CNY": 7.25,
+	"JPY": 155.0,
+	"EUR": 0.92,
+	"GBP": 0.79,
+}
+
+func normalizePriceUSD(val float64, currency, unit string) float64 {
+	if val == 0 {
+		return 0
+	}
+	u := strings.ToLower(strings.TrimSpace(unit))
+	c := strings.ToUpper(strings.TrimSpace(currency))
+	if strings.HasPrefix(u, "micro_") {
+		val /= 1e6
+	}
+	if u == "usd_per_token" || u == "per_token" {
+		val *= 1e6
+	}
+	if rate, ok := currencyPerUSD[c]; ok && rate > 0 {
+		val /= rate
+	} else if c == "" && strings.Contains(u, "idr") {
+		val /= currencyPerUSD["IDR"]
+	}
+	return val
 }
 
 func inferOpenAIModel(id string) (string, []string) {

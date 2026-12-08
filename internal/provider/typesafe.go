@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/axellageraldinc/xellter/internal/catalog"
@@ -22,7 +23,19 @@ func (typesafeAdapter) DefaultBaseURL() string { return "https://api.typesafe.ai
 func (typesafeAdapter) Protocols() []Protocol  { return []Protocol{ProtoSystemOne} }
 
 func (a typesafeAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
-	if u, err := url.Parse(joinV1Base(conn.BaseURL, a.DefaultBaseURL(), inPath)); err == nil {
+	base := strings.TrimRight(strings.TrimSpace(conn.BaseURL), "/")
+	if base == "" {
+		base = a.DefaultBaseURL()
+	}
+	// If the configured base URL already includes /v1/systemone (e.g.
+	// https://api.typesafe.ai/v1/systemone), avoid doubling it.
+	var target string
+	if strings.HasSuffix(base, "/v1/systemone") && strings.HasPrefix(inPath, "/v1/systemone") {
+		target = base + strings.TrimPrefix(inPath, "/v1/systemone")
+	} else {
+		target = joinV1Base(base, a.DefaultBaseURL(), inPath)
+	}
+	if u, err := url.Parse(target); err == nil {
 		u.RawQuery = req.URL.RawQuery
 		req.URL = u
 		req.Host = u.Host
@@ -44,7 +57,8 @@ func (a typesafeAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn
 		Models:  map[string]*catalog.Model{},
 		Fetched: time.Now(),
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinV1Base(conn.BaseURL, a.DefaultBaseURL(), "/v1/models"), nil)
+	modelsBase := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(conn.BaseURL), "/"), "/systemone")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinV1Base(modelsBase, a.DefaultBaseURL(), "/v1/models"), nil)
 	if err == nil {
 		if conn.APIKey != "" {
 			req.Header.Set("Authorization", "Bearer "+conn.APIKey)
