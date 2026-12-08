@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/axellageraldinc/xellter/internal/catalog"
@@ -22,12 +21,8 @@ func (typesafeAdapter) Type() string           { return "typesafe" }
 func (typesafeAdapter) DefaultBaseURL() string { return "https://api.typesafe.ai" }
 func (typesafeAdapter) Protocols() []Protocol  { return []Protocol{ProtoSystemOne} }
 
-func (typesafeAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = "https://api.typesafe.ai"
-	}
-	if u, err := url.Parse(base + inPath); err == nil {
+func (a typesafeAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
+	if u, err := url.Parse(joinV1Base(conn.BaseURL, a.DefaultBaseURL(), inPath)); err == nil {
 		u.RawQuery = req.URL.RawQuery
 		req.URL = u
 		req.Host = u.Host
@@ -45,15 +40,11 @@ func (typesafeAdapter) ClassifyError(status int, body []byte, hdr http.Header) E
 }
 
 func (a typesafeAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn Conn) (*catalog.Snapshot, error) {
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = a.DefaultBaseURL()
-	}
 	snap := &catalog.Snapshot{
 		Models:  map[string]*catalog.Model{},
 		Fetched: time.Now(),
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinV1Base(conn.BaseURL, a.DefaultBaseURL(), "/v1/models"), nil)
 	if err == nil {
 		if conn.APIKey != "" {
 			req.Header.Set("Authorization", "Bearer "+conn.APIKey)

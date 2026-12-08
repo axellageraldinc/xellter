@@ -106,3 +106,20 @@ func TestProtocolAndModalityOfPath(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinV1BaseAndSubQModels(t *testing.T) {
+	if got := joinV1Base("https://api.subq.ai/v1", "https://api.openai.com", "/v1/responses"); got != "https://api.subq.ai/v1/responses" {
+		t.Fatalf("doubled /v1: got %q", got)
+	}
+	if got := joinV1Base("https://api.subq.ai/", "https://api.openai.com", "/v1/models"); got != "https://api.subq.ai/v1/models" {
+		t.Fatalf("clean base: got %q", got)
+	}
+	ep, protos := inferOpenAIModel("subq-snap-1.3")
+	if ep != "systemone" || len(protos) != 1 || protos[0] != string(ProtoSystemOne) {
+		t.Fatalf("subq-snap inference: ep=%q protos=%v", ep, protos)
+	}
+	ep, protos = inferOpenAIModel("subq-savant-1.4")
+	if ep != "chat" || len(protos) != 2 {
+		t.Fatalf("subq-savant inference: ep=%q protos=%v", ep, protos)
+	}
+}

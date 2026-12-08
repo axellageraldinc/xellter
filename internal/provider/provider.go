@@ -241,6 +241,19 @@ func DefaultBaseURL(typ string) string {
 	return Get(typ).DefaultBaseURL()
 }
 
+// joinV1Base joins a provider BaseURL with a /v1/... path, avoiding a doubled
+// /v1/v1 when the user pasted a base URL that already ends with /v1.
+func joinV1Base(base, def, inPath string) string {
+	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	if b == "" {
+		b = strings.TrimRight(def, "/")
+	}
+	if strings.HasSuffix(b, "/v1") && (inPath == "/v1" || strings.HasPrefix(inPath, "/v1/")) {
+		b = strings.TrimSuffix(b, "/v1")
+	}
+	return b + inPath
+}
+
 // ParseErrorBody extracts (code, message) from common OpenAI/Anthropic/Google error JSON.
 func ParseErrorBody(body []byte) (code, msg string) {
 	var e struct {

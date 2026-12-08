@@ -22,12 +22,8 @@ func (anthropicAdapter) Type() string           { return "anthropic" }
 func (anthropicAdapter) DefaultBaseURL() string { return "https://api.anthropic.com" }
 func (anthropicAdapter) Protocols() []Protocol  { return []Protocol{ProtoAnthropicMessages} }
 
-func (anthropicAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = "https://api.anthropic.com"
-	}
-	if u, err := url.Parse(base + inPath); err == nil {
+func (a anthropicAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
+	if u, err := url.Parse(joinV1Base(conn.BaseURL, a.DefaultBaseURL(), inPath)); err == nil {
 		u.RawQuery = req.URL.RawQuery
 		req.URL = u
 		req.Host = u.Host
@@ -52,17 +48,13 @@ func (anthropicAdapter) ClassifyError(status int, body []byte, hdr http.Header) 
 }
 
 func (a anthropicAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn Conn) (*catalog.Snapshot, error) {
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = a.DefaultBaseURL()
-	}
 	snap := &catalog.Snapshot{
 		Models:  map[string]*catalog.Model{},
 		Fetched: time.Now(),
 	}
 	// If we have an API key, query /v1/models; otherwise fall back to built-in Claude catalog.
 	if conn.APIKey != "" {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models?limit=100", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinV1Base(conn.BaseURL, a.DefaultBaseURL(), "/v1/models?limit=100"), nil)
 		if err == nil {
 			req.Header.Set("x-api-key", conn.APIKey)
 			req.Header.Set("anthropic-version", "2023-06-01")

@@ -24,16 +24,12 @@ func (openaiAdapter) DefaultBaseURL() string { return "https://api.openai.com" }
 func (openaiAdapter) Protocols() []Protocol {
 	return []Protocol{
 		ProtoOpenAIChat, ProtoOpenAIResponses, ProtoEmbeddings,
-		ProtoImages, ProtoAudioSpeech, ProtoAudioTranscribe, ProtoVideos, ProtoRerank,
+		ProtoImages, ProtoAudioSpeech, ProtoAudioTranscribe, ProtoVideos, ProtoRerank, ProtoSystemOne,
 	}
 }
 
-func (openaiAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = "https://api.openai.com"
-	}
-	if u, err := url.Parse(base + inPath); err == nil {
+func (a openaiAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
+	if u, err := url.Parse(joinV1Base(conn.BaseURL, a.DefaultBaseURL(), inPath)); err == nil {
 		u.RawQuery = req.URL.RawQuery
 		req.URL = u
 		req.Host = u.Host
@@ -51,11 +47,7 @@ func (openaiAdapter) ClassifyError(status int, body []byte, hdr http.Header) Err
 }
 
 func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn Conn) (*catalog.Snapshot, error) {
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = a.DefaultBaseURL()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinV1Base(conn.BaseURL, a.DefaultBaseURL(), "/v1/models"), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -130,6 +122,8 @@ func inferOpenAIModel(id string) (string, []string) {
 		return "videos", []string{string(ProtoVideos)}
 	case strings.Contains(l, "rerank"):
 		return "rerank", []string{string(ProtoRerank)}
+	case strings.Contains(l, "subq-snap") || strings.HasPrefix(l, "jev-") || strings.Contains(l, "systemone"):
+		return "systemone", []string{string(ProtoSystemOne)}
 	default:
 		return "chat", []string{string(ProtoOpenAIChat), string(ProtoOpenAIResponses)}
 	}

@@ -26,12 +26,8 @@ func (openrouterAdapter) Protocols() []Protocol {
 	return []Protocol{ProtoOpenAIChat, ProtoAnthropicMessages, ProtoEmbeddings}
 }
 
-func (openrouterAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = "https://openrouter.ai/api"
-	}
-	if u, err := url.Parse(base + inPath); err == nil {
+func (a openrouterAdapter) PrepareRequest(req *http.Request, conn Conn, secret, inPath, _ string) {
+	if u, err := url.Parse(joinV1Base(conn.BaseURL, a.DefaultBaseURL(), inPath)); err == nil {
 		u.RawQuery = req.URL.RawQuery
 		req.URL = u
 		req.Host = u.Host
@@ -50,11 +46,7 @@ func (openrouterAdapter) ClassifyError(status int, body []byte, hdr http.Header)
 }
 
 func (a openrouterAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn Conn) (*catalog.Snapshot, error) {
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = a.DefaultBaseURL()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinV1Base(conn.BaseURL, a.DefaultBaseURL(), "/v1/models"), nil)
 	if err != nil {
 		return nil, err
 	}
