@@ -46,7 +46,7 @@ func Migrate(data []byte) (*Config, string, error) {
 	var notes []string
 	for _, oc := range old.Clients {
 		cl := Client{Name: oc.Name, Enabled: oc.Enabled, Purpose: "general", KeyHash: oc.KeyHash, KeyHint: oc.KeyHint, Note: oc.Note,
-			Presets: map[string]Preset{}}
+			Names: map[string]ModelName{}}
 		for _, k := range oc.Keys {
 			cl.LegacyKeys = append(cl.LegacyKeys, Upstream{Name: k.Name, KeyEnv: k.KeyEnv, Provider: "kenari"})
 		}
@@ -58,20 +58,20 @@ func Migrate(data []byte) (*Config, string, error) {
 		for _, n := range names {
 			op := oc.Presets[n]
 			category := op.Modality
-			if CategoryOfPreset(n) == "" {
-				notes = append(notes, fmt.Sprintf("client %s: preset %q has no category in the new shape and was dropped", cl.Name, n))
+			if CategoryOfDefaultName(n) == "" {
+				notes = append(notes, fmt.Sprintf("client %s: model name %q has no category in the new shape and was dropped", cl.Name, n))
 				continue
 			}
 			if category == "" {
-				category = CategoryOfPreset(n)
+				category = CategoryOfDefaultName(n)
 			}
-			p := Preset{Category: category, Optimization: "balanced", Models: append([]string(nil), op.Models...)}
+			p := ModelName{Category: category, Preset: "balanced", Models: append([]string(nil), op.Models...)}
 			if old.Routing.StickySession != nil {
 				p.Sticky = new(*old.Routing.StickySession)
 			}
-			cl.Presets[n] = p
+			cl.Names[n] = p
 			if len(p.Models) == 0 {
-				notes = append(notes, fmt.Sprintf("client %s: preset %q has an empty pool; pick its models in the panel", cl.Name, n))
+				notes = append(notes, fmt.Sprintf("client %s: model name %q has an empty pool; pick its models in the panel", cl.Name, n))
 			}
 		}
 		c.Clients = append(c.Clients, cl)

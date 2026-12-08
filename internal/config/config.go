@@ -114,27 +114,16 @@ func DefaultBaseURL(typ string) string {
 }
 
 // ProviderKey is one upstream API key owned by a Provider.
-// When Clients is empty, the key is shared across all clients. Setting Clients
-// restricts it to only those named clients (e.g. per-app scoped keys).
+// Every provider key is shared across all clients.
 type ProviderKey struct {
-	Name       string   `yaml:"name" json:"name"`
-	KeyEnv     string   `yaml:"key_env" json:"key_env"`
-	Capability string   `yaml:"capability,omitempty" json:"capability,omitempty"` // "" (model key) | search
-	Clients    []string `yaml:"clients,omitempty" json:"clients,omitempty"`       // empty = shared across all clients
+	Name       string `yaml:"name" json:"name"`
+	KeyEnv     string `yaml:"key_env" json:"key_env"`
+	Capability string `yaml:"capability,omitempty" json:"capability,omitempty"` // "" (model key) | search
 }
 
 // AllowsClient reports whether k may be used on behalf of clientName.
-func (k ProviderKey) AllowsClient(clientName string) bool {
-	if len(k.Clients) == 0 {
-		return true
-	}
-	for _, c := range k.Clients {
-		if c == clientName {
-			return true
-		}
-	}
-	return false
-}
+// Provider keys are always shared across all clients.
+func (k ProviderKey) AllowsClient(_ string) bool { return true }
 
 // Provider is one configured upstream provider.
 type Provider struct {
@@ -226,8 +215,8 @@ type Upstream struct {
 
 // Client is an app that calls xellter (a chat app, an editor, ...). It has one
 // xellter API key (stored only as a hash), one purpose that decides how its text
-// presets are scored, and any number of presets (ADR 0045).
-// Upstream API keys live under Providers.
+// model names are scored, and any number of model names (ADR 0045).
+// Upstream API keys live under Providers and are shared by all clients.
 type Client struct {
 	Name    string `yaml:"name" json:"name"`
 	Enabled bool   `yaml:"enabled" json:"enabled"`
@@ -235,43 +224,48 @@ type Client struct {
 	KeyHash string `yaml:"key_hash" json:"key_hash"`
 	KeyHint string `yaml:"key_hint" json:"key_hint"`
 	// LegacyKeys decodes old client-owned keys for automatic migration into Provider.Keys.
-	LegacyKeys []Upstream        `yaml:"keys,omitempty" json:"keys,omitempty"`
-	Presets    map[string]Preset `yaml:"presets" json:"presets"`
-	Note       string            `yaml:"note" json:"note"`
+	LegacyKeys []Upstream `yaml:"keys,omitempty" json:"keys,omitempty"`
+	// Names maps each virtual model name the client asks for to its pool and routing preset.
+	Names map[string]ModelName `yaml:"names" json:"names"`
+	// LegacyPresets decodes old "presets:" maps and migrates them into Names on load.
+	LegacyPresets map[string]ModelName `yaml:"presets,omitempty" json:"presets,omitempty"`
+	Note          string               `yaml:"note" json:"note"`
 }
 
-// Preset is a virtual model exposed to clients: a chosen pool of real models
-// plus the rule that orders them.
-type Preset struct {
-	Category     string   `yaml:"category" json:"category"`         // chat | images | videos | audio_speech | audio_transcription | music | systemone | embeddings | rerank
-	Optimization string   `yaml:"optimization" json:"optimization"` // cheapest | balanced | best_quality | fastest
-	Models       []string `yaml:"models" json:"models"`
-	Excluded     []string `yaml:"excluded,omitempty" json:"excluded,omitempty"`
-	Sticky       *bool    `yaml:"sticky,omitempty" json:"sticky,omitempty"`
-	AutoAdd      *bool    `yaml:"auto_add,omitempty" json:"auto_add,omitempty"`
-	// DailyCapUSD is the most this preset may spend in one day, in USD (ADR 0043). 0 = no limit.
+// ModelName is a virtual model exposed to a client: a chosen pool of real
+// catalog models plus the routing preset that orders them.
+type ModelName struct {
+	Category string `yaml:"category" json:"category"` // chat | images | videos | audio_speech | audio_transcription | music | systemone | embeddings | rerank
+	Preset   string `yaml:"preset" json:"preset"`     // cheapest | balanced | best_quality | fastest
+	// LegacyOptimization migrates old "optimization:" fields into Preset on load.
+	LegacyOptimization string   `yaml:"optimization,omitempty" json:"optimization,omitempty"`
+	Models             []string `yaml:"models" json:"models"`
+	Excluded           []string `yaml:"excluded,omitempty" json:"excluded,omitempty"`
+	Sticky             *bool    `yaml:"sticky,omitempty" json:"sticky,omitempty"`
+	AutoAdd            *bool    `yaml:"auto_add,omitempty" json:"auto_add,omitempty"`
+	// DailyCapUSD is the most this model name may spend in one day, in USD (ADR 0043). 0 = no limit.
 	DailyCapUSD float64 `yaml:"daily_cap_usd,omitempty" json:"daily_cap_usd,omitempty"`
 	// LegacyDailyCapIDR migrates old configs on load and is never written back.
 	LegacyDailyCapIDR float64 `yaml:"daily_cap_idr,omitempty" json:"daily_cap_idr,omitempty"`
 }
 
-// IsSticky reports whether the preset keeps one model for the whole session (ADR 0025).
-func (p Preset) IsSticky() bool { return p.Sticky == nil || *p.Sticky }
+// IsSticky reports whether this model name keeps one upstream model for the whole session (ADR 0025).
+func (p ModelName) IsSticky() bool { return p.Sticky == nil || *p.Sticky }
 
 // IsAutoAdd reports whether free and discounted models join the pool automatically (ADR 0049).
-func (p Preset) IsAutoAdd() bool { return p.AutoAdd == nil || *p.AutoAdd }
+func (p ModelName) IsAutoAdd() bool { return p.AutoAdd == nil || *p.AutoAdd }
 
-// VoicePreset is the name of the chat preset an app asks for on a spoken turn (ADR 0038).
-const VoicePreset = "voice-conversation"
+// VoiceName is the chat model name an app asks for on a spoken turn (ADR 0038).
+const VoiceName = "voice-conversation"
 
-// Categories are the endpoint kinds a preset can serve, in display order.
+// Categories are the endpoint kinds a model name can serve, in display order.
 var Categories = []string{"chat", "images", "videos", "audio_speech", "audio_transcription", "music", "systemone", "embeddings", "rerank"}
 
 // KeyCapabilities are optional non-model capabilities a provider key may be dedicated to.
 var KeyCapabilities = []string{"search"}
 
-// PresetName suggests a default name for a new preset of a category.
-func PresetName(category string) string {
+// DefaultNameForCategory suggests a default model name for a category.
+func DefaultNameForCategory(category string) string {
 	return map[string]string{
 		"chat": "text", "images": "image", "videos": "video", "audio_speech": "tts",
 		"audio_transcription": "stt", "music": "music", "systemone": "systemone",
@@ -279,21 +273,21 @@ func PresetName(category string) string {
 	}[category]
 }
 
-// CategoryOfPreset maps the old fixed preset names to their category.
-func CategoryOfPreset(name string) string {
+// CategoryOfDefaultName maps the built-in category names back to their category.
+func CategoryOfDefaultName(name string) string {
 	for _, c := range Categories {
-		if PresetName(c) == name {
+		if DefaultNameForCategory(c) == name {
 			return c
 		}
 	}
 	return ""
 }
 
-// Purposes are the client purposes that change how a text preset is scored.
+// Purposes are the client purposes that change how a text model name is scored.
 var Purposes = []string{"general", "coding", "agentic", "vision", "bulk"}
 
-// Optimizations are the preset ranking rules.
-var Optimizations = []string{"cheapest", "balanced", "best_quality", "fastest"}
+// Presets are the routing preset rules (Cheapest, Balanced, Best Quality, Fastest).
+var Presets = []string{"cheapest", "balanced", "best_quality", "fastest"}
 
 // Default returns the built-in configuration (no providers, no clients).
 func Default() *Config {
@@ -315,9 +309,9 @@ func Default() *Config {
 	}
 }
 
-// DefaultPreset is the preset a new client gets for a category.
-func DefaultPreset(category string) Preset {
-	return Preset{Category: category, Optimization: "balanced", Models: []string{}}
+// DefaultModelName is the initial configuration for a new model name of a category.
+func DefaultModelName(category string) ModelName {
+	return ModelName{Category: category, Preset: "balanced", Models: []string{}}
 }
 
 // Parse decodes YAML on top of defaults and validates the result.
@@ -378,7 +372,7 @@ func checkRetired(data []byte) error {
 		for name, p := range cl.Presets {
 			for _, retired := range []string{"weights", "require", "min_quality", "max_candidates", "strategy", "rr_band", "mode", "cost_profile", "description"} {
 				if _, ok := p[retired]; ok {
-					return fmt.Errorf("presets.%s.%s: retired by the rewrite (ADR 0017); a preset is a category, an optimization and a model list", name, retired)
+					return fmt.Errorf("presets.%s.%s: retired by the rewrite (ADR 0017); a model name is a category, a preset and a model list", name, retired)
 				}
 			}
 		}
@@ -533,12 +527,27 @@ func (c *Config) fillDefaults() {
 		if cl.Purpose == "" {
 			cl.Purpose = "general"
 		}
-		for name, p := range cl.Presets {
-			if p.Category == "" {
-				p.Category = CategoryOfPreset(name)
+		if len(cl.LegacyPresets) > 0 {
+			if cl.Names == nil {
+				cl.Names = map[string]ModelName{}
 			}
-			if p.Optimization == "" {
-				p.Optimization = "balanced"
+			for name, p := range cl.LegacyPresets {
+				if _, exists := cl.Names[name]; !exists {
+					cl.Names[name] = p
+				}
+			}
+			cl.LegacyPresets = nil
+		}
+		for name, p := range cl.Names {
+			if p.Category == "" {
+				p.Category = CategoryOfDefaultName(name)
+			}
+			if p.Preset == "" && p.LegacyOptimization != "" {
+				p.Preset = p.LegacyOptimization
+			}
+			p.LegacyOptimization = ""
+			if p.Preset == "" {
+				p.Preset = "balanced"
 			}
 			if p.Models == nil {
 				p.Models = []string{}
@@ -547,7 +556,7 @@ func (c *Config) fillDefaults() {
 				p.DailyCapUSD = math.Round((p.LegacyDailyCapIDR/c.Server.USDIDR)*100) / 100
 				p.LegacyDailyCapIDR = 0
 			}
-			cl.Presets[name] = p
+			cl.Names[name] = p
 		}
 	}
 }
@@ -595,12 +604,7 @@ func (c *Config) migrateLegacyClientKeys() bool {
 					break
 				}
 			}
-			if existing >= 0 {
-				pk := &c.Providers[pIdx].Keys[existing]
-				if len(pk.Clients) > 0 && !contains(pk.Clients, cl.Name) {
-					pk.Clients = append(pk.Clients, cl.Name)
-				}
-			} else {
+			if existing < 0 {
 				name := lk.Name
 				// Ensure unique name within provider.
 				for _, pk := range c.Providers[pIdx].Keys {
@@ -613,7 +617,6 @@ func (c *Config) migrateLegacyClientKeys() bool {
 					Name:       name,
 					KeyEnv:     lk.KeyEnv,
 					Capability: lk.Capability,
-					Clients:    []string{cl.Name},
 				})
 			}
 			moved = true
@@ -672,8 +675,8 @@ func (c *Config) Validate() error {
 		if cl.Purpose != "" && !contains(Purposes, cl.Purpose) {
 			bad("client %q: purpose must be one of %v", cl.Name, Purposes)
 		}
-		for name, p := range cl.Presets {
-			where := "client " + cl.Name + " preset " + name
+		for name, p := range cl.Names {
+			where := "client " + cl.Name + " name " + name
 			if !nameRe.MatchString(name) {
 				bad("%s: invalid name", where)
 			}
@@ -682,7 +685,7 @@ func (c *Config) Validate() error {
 			}
 			category := p.Category
 			if category == "" {
-				category = CategoryOfPreset(name)
+				category = CategoryOfDefaultName(name)
 				if category == "" {
 					bad("%s: no category; state one of %v", where, Categories)
 					continue
@@ -692,12 +695,12 @@ func (c *Config) Validate() error {
 				bad("%s: category must be one of %v", where, Categories)
 				continue
 			}
-			if legacy := CategoryOfPreset(name); legacy != "" && legacy != category {
-				bad("%s: %q is a %s preset; pick another name for a %s preset", where, name, legacy, category)
+			if legacy := CategoryOfDefaultName(name); legacy != "" && legacy != category {
+				bad("%s: %q is a %s name; pick another name for %s", where, name, legacy, category)
 				continue
 			}
-			if !contains(Optimizations, p.Optimization) {
-				bad("%s: optimization must be one of %v", where, Optimizations)
+			if !contains(Presets, p.Preset) {
+				bad("%s: preset must be one of %v", where, Presets)
 			}
 			seen := map[string]bool{}
 			for _, m := range p.Models {

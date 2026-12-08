@@ -138,7 +138,7 @@ func (l localSource) Fetch(ctx context.Context) (*Snapshot, error) {
 	return s, nil
 }
 
-// Plan is a provider subscription plan (e.g. kenari plans) with budgets in USD.
+// Plan is a provider subscription plan with budgets in USD.
 type Plan struct {
 	Name          string   `json:"name"`
 	PriceUSD      float64  `json:"price_usd"`

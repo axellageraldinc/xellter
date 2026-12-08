@@ -151,7 +151,7 @@ func (r *Router) Recompute(now time.Time) {
 	sticky := make(map[string]bool, len(m))
 	for i := range cfg.Clients {
 		cl := &cfg.Clients[i]
-		for name, sh := range cl.Presets {
+		for name, sh := range cl.Names {
 			pools[rank.Key(cl.Name, name)] = rank.EffectivePool(cfg, snap, r.pool, cl, sh, now)
 			sticky[rank.Key(cl.Name, name)] = sh.IsSticky()
 		}
@@ -194,7 +194,7 @@ func (r *Router) Computed() time.Time {
 
 // Models lists the model names a client may ask for: its presets, plus the real catalog models it may call.
 func (r *Router) Models(cl *config.Client) (presets []string, real []string) {
-	for name := range cl.Presets {
+	for name := range cl.Names {
 		presets = append(presets, name)
 	}
 	sort.Strings(presets)
@@ -202,11 +202,11 @@ func (r *Router) Models(cl *config.Client) (presets []string, real []string) {
 	if snap == nil {
 		return
 	}
-	// A client may always name a model that is in one of its own preset pools: that is how a caller pins a
+	// A client may always name a model that is in one of its own model-name pools: that is how a caller pins a
 	// concrete model without a separate allow list. The pool includes the free and promo models xellter
 	// added on its own (ADR 0022).
 	own := map[string]bool{}
-	for name := range cl.Presets {
+	for name := range cl.Names {
 		for _, id := range r.effectivePool(cl.Name, name) {
 			own[id] = true
 		}
@@ -252,16 +252,16 @@ func (r *Router) PlanEffort(cl *config.Client, requested, session, path string, 
 	if want == "" {
 		return nil, &Error{404, "not_found", fmt.Sprintf("%s is not an endpoint xellter serves", path), 0}
 	}
-	sh, isPreset := cl.Presets[requested]
-	if !isPreset {
+	sh, isName := cl.Names[requested]
+	if !isName {
 		return r.pinModel(cl, requested, session, want, proto, now)
 	}
 	if !servesCategory(want, sh.Category) {
-		return nil, &Error{400, "bad_request", fmt.Sprintf("%s is a %s preset; this endpoint serves %s", requested, sh.Category, want), 0}
+		return nil, &Error{400, "bad_request", fmt.Sprintf("%s is a %s model name; this endpoint serves %s", requested, sh.Category, want), 0}
 	}
 	rk := r.Rankings()[rank.Key(cl.Name, requested)]
 	if rk == nil || len(rk.Candidates) == 0 {
-		return nil, &Error{503, "no_candidates", fmt.Sprintf("preset %q has no usable model right now", requested), 30 * time.Second}
+		return nil, &Error{503, "no_candidates", fmt.Sprintf("model name %q has no usable model right now", requested), 30 * time.Second}
 	}
 	p := &Plan{Preset: requested, Requested: requested, Modality: sh.Category, Session: session}
 	order := r.order(cl, rk, session, now)
@@ -337,7 +337,7 @@ func (r *Router) pinModel(cl *config.Client, id, session, category string, proto
 		return nil, &Error{404, "model_not_found", fmt.Sprintf("unknown model %q", id), 0}
 	}
 	allowed := false
-	for name := range cl.Presets {
+	for name := range cl.Names {
 		for _, mid := range r.effectivePool(cl.Name, name) {
 			if mid == id {
 				allowed = true
@@ -345,7 +345,7 @@ func (r *Router) pinModel(cl *config.Client, id, session, category string, proto
 		}
 	}
 	if !allowed {
-		return nil, &Error{403, "model_not_allowed", fmt.Sprintf("client %q may not call %q; add it to one of its presets or use the preset name", cl.Name, id), 0}
+		return nil, &Error{403, "model_not_allowed", fmt.Sprintf("client %q may not call %q; add it to one of its model names or use the model name", cl.Name, id), 0}
 	}
 	// A named model serves the endpoints of its own kind, and no other path.
 	if category != m.Endpoint {
@@ -372,12 +372,12 @@ func (r *Router) pinModel(cl *config.Client, id, session, category string, proto
 func (r *Router) order(cl *config.Client, rk *rank.Ranking, session string, now time.Time) []string {
 	var out, late []string
 	seen := map[string]bool{}
-	avoid := r.avoided(cl.Name, rk.Preset, session)
+	avoid := r.avoided(cl.Name, rk.Name, session)
 	add := func(id string) {
 		if id == "" || seen[id] {
 			return
 		}
-		if r.evicted(cl.Name, rk.Preset, id, now) {
+		if r.evicted(cl.Name, rk.Name, id, now) {
 			return
 		}
 		seen[id] = true
@@ -394,7 +394,7 @@ func (r *Router) order(cl *config.Client, rk *rank.Ranking, session string, now 
 	ids := make([]string, 0, len(rk.Candidates))
 	missing := 0
 	for _, c := range rk.Candidates {
-		if r.evicted(cl.Name, rk.Preset, c.Model, now) {
+		if r.evicted(cl.Name, rk.Name, c.Model, now) {
 			missing++
 			continue
 		}
@@ -402,7 +402,7 @@ func (r *Router) order(cl *config.Client, rk *rank.Ranking, session string, now 
 	}
 	var fallback []string
 	for _, c := range rk.Reserve {
-		if missing > 0 && !r.evicted(cl.Name, rk.Preset, c.Model, now) {
+		if missing > 0 && !r.evicted(cl.Name, rk.Name, c.Model, now) {
 			ids = append(ids, c.Model)
 			missing--
 			continue
@@ -412,8 +412,8 @@ func (r *Router) order(cl *config.Client, rk *rank.Ranking, session string, now 
 	// The pinned model goes first, so a sticky session stays on the model it
 	// started with.
 	held := false
-	if r.sticky(cl.Name, rk.Preset) && session != "" {
-		if id, at := r.PinOf(cl.Name, rk.Preset, session); id != "" && now.Sub(at) <= pinIdle {
+	if r.sticky(cl.Name, rk.Name) && session != "" {
+		if id, at := r.PinOf(cl.Name, rk.Name, session); id != "" && now.Sub(at) <= pinIdle {
 			add(id)
 			held = true
 		}
@@ -424,9 +424,9 @@ func (r *Router) order(cl *config.Client, rk *rank.Ranking, session string, now 
 	if len(ids) > 0 {
 		var n uint64
 		if !held {
-			n = r.next(cl.Name, rk.Preset)
+			n = r.next(cl.Name, rk.Name)
 		} else {
-			n = r.peek(cl.Name, rk.Preset)
+			n = r.peek(cl.Name, rk.Name)
 		}
 		off := int(n % uint64(len(ids)))
 		for i := range len(ids) {
@@ -477,7 +477,7 @@ func (r *Router) keysFor(cl *config.Client, m *catalog.Model, snap *catalog.Snap
 		k    *upstream.Key
 		tier int
 	}
-	if m.IsLocal() { // served from this machine: no kenari key, no limits (ADR 0033)
+	if m.IsLocal() { // served from this machine: no provider key, no limits (ADR 0033)
 		return []*upstream.Key{r.pool.LocalKey()}
 	}
 	var ks []kc
@@ -733,7 +733,7 @@ func noCapacity(r *Router, cl *config.Client, snap *catalog.Snapshot, now time.T
 
 // modalityOfPath maps an API path to the preset category it serves ("" = unknown).
 //
-// A chat-shaped path serves both `chat` and `systemone`: kenari serves System One models through the same
+// A chat-shaped path serves both `chat` and `systemone` when an upstream serves System One through the same
 // OpenAI-shaped endpoint, they are only listed separately. So the path alone cannot tell the two categories
 // apart, and Plan accepts either on those paths.
 func modalityOfPath(p string) string {

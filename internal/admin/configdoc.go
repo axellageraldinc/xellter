@@ -35,7 +35,7 @@ var configDocs = map[string]string{
 	"providers.first_byte_timeout_s": "Seconds to wait for this provider to start answering before the request is given up on.",
 	"providers.music_timeout_s":      "Same wait for music generation, which is much slower than chat.",
 	"providers.account_key_env":      "Optional secret name holding a read-only account key for providers that support plan and balance polling.",
-	"providers.keys":                 "API keys belonging to this provider. Shared across all clients unless a key lists specific clients.",
+	"providers.keys":                 "API keys belonging to this provider, shared across all clients.",
 	"alerts":                         "Notices about spending. Nothing is ever blocked by them.",
 	"alerts.spend_spike_factor":      "A client alerts when its last hour cost this many times its usual hour (the rest of the week). 0 or less switches the alert off.",
 	"alerts.spend_spike_min_usd":     "An hour must cost at least this much (USD) at list price to alert, so a quiet client does not alert on pennies.",

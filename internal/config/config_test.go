@@ -36,18 +36,18 @@ func TestPresetNamesCoverEveryCategory(t *testing.T) {
 		t.Fatalf("categories: %v", Categories)
 	}
 	for kind, name := range want {
-		if PresetName(kind) != name {
-			t.Errorf("%s -> %q, want %q", kind, PresetName(kind), name)
+		if DefaultNameForCategory(kind) != name {
+			t.Errorf("%s -> %q, want %q", kind, DefaultNameForCategory(kind), name)
 		}
-		if got := CategoryOfPreset(name); got != kind {
+		if got := CategoryOfDefaultName(name); got != kind {
 			t.Errorf("%s -> %q, want %q", name, got, kind)
 		}
-		p := DefaultPreset(kind)
-		if p.Category != kind || p.Optimization != "balanced" || len(p.Models) != 0 {
+		p := DefaultModelName(kind)
+		if p.Category != kind || p.Preset != "balanced" || len(p.Models) != 0 {
 			t.Errorf("default preset %s: %+v", kind, p)
 		}
 	}
-	if CategoryOfPreset("budget") != "" || PresetName("telepathy") != "" {
+	if CategoryOfDefaultName("budget") != "" || DefaultNameForCategory("telepathy") != "" {
 		t.Fatal("unknown categories and presets must not map to anything")
 	}
 
@@ -57,14 +57,14 @@ func TestPresetNamesCoverEveryCategory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a preset of the owner's own name was refused: %v", err)
 	}
-	if _, ok := own.Clients[0].Presets["my-fast-text"]; !ok {
+	if _, ok := own.Clients[0].Names["my-fast-text"]; !ok {
 		t.Fatal("the preset was not kept")
 	}
 	old, err := Parse([]byte("clients:\n  - name: x\n    presets:\n      text: {optimization: balanced}\n"))
 	if err != nil {
 		t.Fatalf("a preset of an old name without a category was refused: %v", err)
 	}
-	if got := old.Clients[0].Presets["text"].Category; got != "chat" {
+	if got := old.Clients[0].Names["text"].Category; got != "chat" {
 		t.Fatalf("the old name must still mean chat, got %q", got)
 	}
 }
@@ -93,7 +93,7 @@ func TestValidationCatchesMistakes(t *testing.T) {
 	// a client may hold several presets of any category (ADR 0045), as long as the names differ
 	for _, cat := range Categories {
 		y := "clients:\n  - name: x\n    presets:\n      first: {category: " + cat + ", optimization: balanced}\n      second: {category: " + cat + ", optimization: cheapest}\n"
-		if c, err := Parse([]byte(y)); err != nil || len(c.Clients[0].Presets) != 2 {
+		if c, err := Parse([]byte(y)); err != nil || len(c.Clients[0].Names) != 2 {
 			t.Errorf("two %s presets were refused: %v", cat, err)
 		}
 	}
@@ -102,7 +102,7 @@ func TestValidationCatchesMistakes(t *testing.T) {
 		t.Error("a preset name used twice was accepted")
 	}
 	// a chat pair, the voice pool next to the main one (ADR 0038)
-	if c, err := Parse([]byte("clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced}\n      voice-conversation: {category: chat, optimization: cheapest, sticky: false}\n")); err != nil || len(c.Clients[0].Presets) != 2 {
+	if c, err := Parse([]byte("clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced}\n      voice-conversation: {category: chat, optimization: cheapest, sticky: false}\n")); err != nil || len(c.Clients[0].Names) != 2 {
 		t.Fatalf("two chat presets were refused: %v", err)
 	}
 	if _, err := Parse([]byte("clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced}\n")); err != nil {
@@ -121,7 +121,7 @@ func TestSaveKeepsHistoryAndNeverStoresSecrets(t *testing.T) {
 	}}
 	c.Clients = []Client{{
 		Name: "babu", Enabled: true, Purpose: "coding",
-		Presets: map[string]Preset{"text": {Category: "chat", Optimization: "balanced", Models: []string{"cheap-b", "pro-c"}}},
+		Names: map[string]ModelName{"text": {Category: "chat", Preset: "balanced", Models: []string{"cheap-b", "pro-c"}}},
 	}}
 	hist := &memHistory{}
 	for i := range 3 {
@@ -154,10 +154,10 @@ func TestSaveKeepsHistoryAndNeverStoresSecrets(t *testing.T) {
 		t.Fatal("history id path traversal")
 	}
 	back, err := Load(file)
-	if err != nil || len(back.Clients[0].Presets) != 1 || back.Clients[0].Presets["text"].Optimization != "balanced" {
+	if err != nil || len(back.Clients[0].Names) != 1 || back.Clients[0].Names["text"].Preset != "balanced" {
 		t.Fatalf("round trip lost the preset: %v %+v", err, back)
 	}
-	if len(back.Clients[0].Presets["text"].Models) != 2 || back.Clients[0].Purpose != "coding" {
+	if len(back.Clients[0].Names["text"].Models) != 2 || back.Clients[0].Purpose != "coding" {
 		t.Fatalf("round trip lost the pool or the purpose: %+v", back.Clients[0])
 	}
 }
@@ -173,7 +173,7 @@ func TestMatchAny(t *testing.T) {
 func TestNormalizeFillsWhatThePanelLeavesOut(t *testing.T) {
 	c := &Config{Clients: []Client{{
 		Name: "x", Enabled: true, Purpose: "",
-		Presets: map[string]Preset{"text": {Models: []string{"a"}}},
+		Names: map[string]ModelName{"text": {Models: []string{"a"}}},
 	}}}
 	if err := Normalize(c); err != nil {
 		t.Fatal(err)
@@ -181,8 +181,8 @@ func TestNormalizeFillsWhatThePanelLeavesOut(t *testing.T) {
 	if c.Routing.TopModels != 10 || c.Routing.EvictCooldownMin != 720 {
 		t.Fatalf("routing defaults missing: %+v", c.Routing)
 	}
-	p := c.Clients[0].Presets["text"]
-	if c.Clients[0].Purpose != "general" || p.Category != "chat" || p.Optimization != "balanced" {
+	p := c.Clients[0].Names["text"]
+	if c.Clients[0].Purpose != "general" || p.Category != "chat" || p.Preset != "balanced" {
 		t.Fatalf("preset defaults missing: %+v", c.Clients[0])
 	}
 	// a negative refresh means never, and must stay 0 instead of becoming a default
@@ -244,21 +244,21 @@ func TestPresetStickyDefaultsToOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Clients[0].Presets["text"].IsSticky() {
+	if !c.Clients[0].Names["text"].IsSticky() {
 		t.Fatal("a preset that says nothing must stick")
 	}
 	roam, err := Parse([]byte("clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced, sticky: false}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if roam.Clients[0].Presets["text"].IsSticky() {
+	if roam.Clients[0].Names["text"].IsSticky() {
 		t.Fatal("sticky: false must not stick")
 	}
 	stay, err := Parse([]byte("clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced, sticky: true}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !stay.Clients[0].Presets["text"].IsSticky() {
+	if !stay.Clients[0].Names["text"].IsSticky() {
 		t.Fatal("sticky: true must stick")
 	}
 }
@@ -279,10 +279,10 @@ func TestPresetStickySurvivesTheJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(b, out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Clients[0].Presets["text"].IsSticky() {
+	if out.Clients[0].Names["text"].IsSticky() {
 		t.Fatal("sticky: false must not come back sticky")
 	}
-	if out.Clients[0].Presets["text"].Sticky == nil {
+	if out.Clients[0].Names["text"].Sticky == nil {
 		t.Fatal("the flag must survive the round trip")
 	}
 }
@@ -294,21 +294,21 @@ func TestMigrateCarriesTheOldStickySwitchOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if off.Clients[0].Presets["text"].IsSticky() {
+	if off.Clients[0].Names["text"].IsSticky() {
 		t.Fatal("sticky_session: false must migrate to a preset that does not stick")
 	}
 	on, _, err := Migrate([]byte("routing:\n  sticky_session: true\nclients:\n  - name: x\n    presets:\n      text: {modality: chat, models: [a]}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !on.Clients[0].Presets["text"].IsSticky() {
+	if !on.Clients[0].Names["text"].IsSticky() {
 		t.Fatal("sticky_session: true must migrate to a preset that sticks")
 	}
 	silent, _, err := Migrate([]byte("clients:\n  - name: x\n    presets:\n      text: {modality: chat, models: [a]}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !silent.Clients[0].Presets["text"].IsSticky() {
+	if !silent.Clients[0].Names["text"].IsSticky() {
 		t.Fatal("a file that never said anything must keep the sticky default")
 	}
 }

@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LogOut,
   Moon,
+  Server,
   Sun,
   Users,
 } from 'lucide-react'
@@ -15,6 +16,7 @@ import { Button } from '@/components/ui/button'
 
 const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
+  { to: '/providers', label: 'Providers', icon: Server, end: false },
   { to: '/clients', label: 'Clients', icon: Users, end: false },
   { to: '/usage', label: 'Usage', icon: Activity, end: false },
   { to: '/config', label: 'Config', icon: FileCode2, end: false },

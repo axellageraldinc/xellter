@@ -6,6 +6,7 @@ import { SESSION_EXPIRED, api } from '@/lib/api'
 import { Shell } from '@/components/shell'
 import { ToastProvider } from '@/components/ui/toast'
 import { OverviewPage } from '@/pages/overview'
+import { ProvidersPage } from '@/pages/providers'
 import { ClientsPage } from '@/pages/clients'
 import { ClientDetailPage } from '@/pages/client'
 import { UsagePage } from '@/pages/usage'
@@ -77,6 +78,7 @@ function App() {
     >
       <Routes>
         <Route path="/" element={<OverviewPage />} />
+        <Route path="/providers" element={<ProvidersPage />} />
         <Route path="/clients" element={<ClientsPage />} />
         <Route path="/clients/:name" element={<ClientDetailPage />} />
         <Route path="/usage" element={<UsagePage />} />

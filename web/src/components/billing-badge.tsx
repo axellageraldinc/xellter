@@ -6,7 +6,7 @@ import { Badge, type BadgeTone } from '@/components/ui/badge'
  * The three classes are what the owner pays with, not what the model is:
  *
  * - **free** — the model costs nothing.
- * - **plan** — the model is covered by the kenari plan.
+ * - **plan** — the model is covered by a subscription plan.
  * - **payg** — the model is paid for out of the balance, model by model.
  *
  * The wording comes from the request log (`free`, `plan`, `payg`); the router

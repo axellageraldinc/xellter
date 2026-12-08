@@ -1,5 +1,5 @@
 // Package proxy is the public data plane: it authenticates clients, asks the
-// router for attempts, forwards requests to kenari (streaming without
+// router for attempts, forwards requests to upstream providers (streaming without
 // buffering), retries on retriable failures, and records usage.
 package proxy
 
@@ -192,21 +192,21 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request, cl *config.C
 		Vision        bool   `json:"vision,omitempty"`
 		Reasoning     bool   `json:"reasoning,omitempty"`
 		// EffortLevels are the reasoning efforts this model can be asked for. They
-		// are what kenari publishes, so a client can offer the right choices
+		// are what the upstream publishes, so a client can offer the right choices
 		// (ADR 0026).
 		EffortLevels []string `json:"effort_levels,omitempty"`
 		Pricing      *pricing `json:"pricing,omitempty"`
 	}
 	var data []item
 	for _, n := range presets {
-		sh := cl.Presets[n]
+		sh := cl.Names[n]
 		// The pool is the owner's list plus the free and promo models added on its own (ADR 0022): that is
 		// what can answer, so that is what the preset advertises.
 		pool := s.rt.Pool(cl.Name, n)
 		if len(pool) == 0 {
 			pool = sh.Models
 		}
-		desc := sh.Optimization + " over " + fmt.Sprint(len(pool)) + " models"
+		desc := sh.Preset + " over " + fmt.Sprint(len(pool)) + " models"
 		it := item{ID: n, Object: "model", Created: s.startedAt.Unix(), OwnedBy: "xellter", Modality: sh.Category,
 			Description: desc, Preset: true}
 		// A preset advertises what its pool can do: the largest context any model in it has, and whether
@@ -495,7 +495,7 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, cl *config.Client)
 	}
 
 	// A preset that has spent its day's cap serves nothing more until midnight (ADR 0043).
-	if capUSD := cl.Presets[plan.Preset].DailyCapUSD; plan.Preset != "" && capUSD > 0 {
+	if capUSD := cl.Names[plan.Preset].DailyCapUSD; plan.Preset != "" && capUSD > 0 {
 		if spent := s.presetSpentToday(cl.Name, plan.Preset); spent >= capUSD {
 			writeErr(w, r.URL.Path, 429, "daily_cap_reached",
 				fmt.Sprintf("preset %q has reached its daily cap of $%.2f; it serves again at midnight", plan.Preset, capUSD), s.untilMidnight())

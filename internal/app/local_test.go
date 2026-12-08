@@ -119,7 +119,7 @@ func TestLocalSpeechModelJoinsTTSPreset(t *testing.T) {
 	l := newLocalServer(t)
 	e := setup(t, func(c *config.Config) {
 		c.LocalModels = []config.LocalModel{{ID: "pocket-tts-id", Category: "audio_speech", BaseURL: l.srv.URL, Model: "pocket-1"}}
-		c.Clients[0].Presets["tts"] = config.Preset{Category: "audio_speech", Optimization: "cheapest"}
+		c.Clients[0].Names["tts"] = config.ModelName{Category: "audio_speech", Preset: "cheapest"}
 	})
 	req, _ := http.NewRequest("POST", e.px.URL+"/v1/audio/speech", strings.NewReader(`{"model":"tts","input":"Halo","voice":"axel"}`))
 	req.Header.Set("Content-Type", "application/json")

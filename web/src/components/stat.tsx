@@ -31,7 +31,7 @@ export function Stat({
           <Icon className="size-4" />
         </span>
         <div className="min-w-0">
-          <div className="tabular text-xl font-semibold leading-tight tracking-tight text-text">{value}</div>
+          <div className="tabular truncate text-lg font-semibold leading-tight tracking-tight text-text sm:text-xl">{value}</div>
           <div className="mt-0.5 text-xs leading-snug text-text-muted">{label}</div>
         </div>
       </div>

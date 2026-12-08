@@ -37,7 +37,7 @@ func fixture(models ...*catalog.Model) *fx {
 	cfg.Providers = []config.Provider{{ID: "p", Type: "kenari", BaseURL: "https://kenari.id", Keys: []config.ProviderKey{{Name: "k", KeyEnv: "K"}}}}
 	cfg.Clients = []config.Client{{
 		Name: "c", Enabled: true, Purpose: "general",
-		Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "balanced", Models: []string{}}},
+		Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "balanced", Models: []string{}}},
 	}}
 	pool := upstream.NewPool()
 	pool.Reload(cfg, map[string]string{"K": "s"}, nil)
@@ -64,18 +64,18 @@ func fixture(models ...*catalog.Model) *fx {
 }
 
 // preset sets the pool of the text preset.
-func (f *fx) preset(models ...string) config.Preset {
-	p := f.cl.Presets["text"]
+func (f *fx) preset(models ...string) config.ModelName {
+	p := f.cl.Names["text"]
 	p.Models = models
-	f.cl.Presets["text"] = p
+	f.cl.Names["text"] = p
 	return p
 }
 
 // optimize sets the text preset's optimization.
 func (f *fx) optimize(name string) {
-	p := f.cl.Presets["text"]
-	p.Optimization = name
-	f.cl.Presets["text"] = p
+	p := f.cl.Names["text"]
+	p.Preset = name
+	f.cl.Names["text"] = p
 }
 
 // bench records one arena score per model, in the general text arena unless an arena is given.
@@ -118,7 +118,7 @@ func (f *fx) rank(mod func(*Inputs)) *Ranking {
 	if mod != nil {
 		mod(&in)
 	}
-	return One(in, f.cl, "text", f.cl.Presets["text"])
+	return One(in, f.cl, "text", f.cl.Names["text"])
 }
 
 func order(r *Ranking) []string {
@@ -504,11 +504,11 @@ func TestAllRanksEveryPresetOfEveryEnabledClient(t *testing.T) {
 	f := fixture(chat("a", 100, 300))
 	f.cfg.Clients = append(f.cfg.Clients, config.Client{
 		Name: "off", Enabled: false, Purpose: "general",
-		Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "balanced", Models: []string{"a"}}},
+		Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "balanced", Models: []string{"a"}}},
 	})
 	f.cfg.Clients = append(f.cfg.Clients, config.Client{
 		Name: "img", Enabled: true, Purpose: "general",
-		Presets: map[string]config.Preset{"image": {Category: "images", Optimization: "cheapest", Models: []string{"a"}}},
+		Names: map[string]config.ModelName{"image": {Category: "images", Preset: "cheapest", Models: []string{"a"}}},
 	})
 	f.pool.Reload(f.cfg, map[string]string{"K": "s", "K2": "s"}, nil)
 	out := All(Inputs{Cfg: f.cfg, Snap: f.snap, Pool: f.pool, Now: now})
@@ -518,7 +518,7 @@ func TestAllRanksEveryPresetOfEveryEnabledClient(t *testing.T) {
 	if out[Key("c", "text")] == nil {
 		t.Fatal("the client's text preset must be ranked")
 	}
-	if r := out[Key("img", "image")]; r == nil || r.Category != "images" || r.Optimization != "cheapest" {
+	if r := out[Key("img", "image")]; r == nil || r.Category != "images" || r.Preset != "cheapest" {
 		t.Fatalf("the image preset: %+v", r)
 	}
 	if out[Key("off", "text")] != nil {
@@ -545,7 +545,7 @@ func TestCandidatesCarryTheirExplanationAndTheRunIsDeterministic(t *testing.T) {
 			t.Fatalf("a candidate without an explanation: %+v", c)
 		}
 	}
-	if r1.Client != "c" || r1.Preset != "text" || r1.Category != "chat" || r1.Purpose != "general" || !r1.Computed.Equal(now) {
+	if r1.Client != "c" || r1.Name != "text" || r1.Category != "chat" || r1.Purpose != "general" || !r1.Computed.Equal(now) {
 		t.Fatalf("ranking header: %+v", r1)
 	}
 }
@@ -627,11 +627,11 @@ func TestMediaCategoriesUseTheirOwnArena(t *testing.T) {
 		weak, strong := "weak-one", "strong-one"
 		f.snap.Models[weak] = &catalog.Model{ID: weak, Provider: "p", Endpoint: c.category, Lines: []catalog.Line{{Unit: unitFor(c.category), USD: 100}}}
 		f.snap.Models[strong] = &catalog.Model{ID: strong, Provider: "p", Endpoint: c.category, Lines: []catalog.Line{{Unit: unitFor(c.category), USD: 100}}}
-		f.cl.Presets = map[string]config.Preset{c.preset: {Category: c.category, Optimization: "best_quality", Models: []string{weak, strong}}}
+		f.cl.Names = map[string]config.ModelName{c.preset: {Category: c.category, Preset: "best_quality", Models: []string{weak, strong}}}
 		f.benchIn(weak, c.arena, 0.2)
 		f.benchIn(strong, c.arena, 0.9)
 		in := Inputs{Cfg: f.cfg, Snap: f.snap, Pool: f.pool, Bench: f.benchScores, Now: now}
-		r := One(in, f.cl, c.preset, f.cl.Presets[c.preset])
+		r := One(in, f.cl, c.preset, f.cl.Names[c.preset])
 		// the weaker model is below the pool median, so Best Quality drops it with a reason; what matters here
 		// is that the arena was read at all, which the source of the surviving candidate proves
 		if len(r.Candidates) == 0 {
@@ -656,9 +656,9 @@ func TestCategoriesWithoutABenchmarkAreUnranked(t *testing.T) {
 		f := fixture()
 		f.snap.Models["m1"] = &catalog.Model{ID: "m1", Provider: "p", Endpoint: c.category, InUSD: 1000, OutUSD: 2000,
 			Lines: []catalog.Line{{Unit: c.unit, USD: 100}}}
-		f.cl.Presets = map[string]config.Preset{c.preset: {Category: c.category, Optimization: "best_quality", Models: []string{"m1"}}}
+		f.cl.Names = map[string]config.ModelName{c.preset: {Category: c.category, Preset: "best_quality", Models: []string{"m1"}}}
 		in := Inputs{Cfg: f.cfg, Snap: f.snap, Pool: f.pool, Bench: f.benchScores, Now: now}
-		r := One(in, f.cl, c.preset, f.cl.Presets[c.preset])
+		r := One(in, f.cl, c.preset, f.cl.Names[c.preset])
 		if len(r.Candidates) != 0 || len(r.Unranked) != 1 {
 			t.Fatalf("%s: a category with no benchmark must report the model as unranked, got %+v", c.category, r)
 		}
@@ -782,7 +782,7 @@ func TestEffectivePoolHasNoDuplicates(t *testing.T) {
 	f := fixture(chat("paid-a", 100, 300), freeChat("free-a:free"))
 	// the owner ticked the free model as well
 	f.preset("paid-a", "free-a:free")
-	pool := EffectivePool(f.cfg, f.snap, f.pool, f.cl, f.cl.Presets["text"], now)
+	pool := EffectivePool(f.cfg, f.snap, f.pool, f.cl, f.cl.Names["text"], now)
 	seen := map[string]int{}
 	for _, id := range pool {
 		seen[id]++
@@ -899,7 +899,7 @@ func TestNoSpeedDataKeepsTheNameOrder(t *testing.T) {
 func TestExcludedFreeModelIsNotAddedAutomatically(t *testing.T) {
 	f := fixture(chat("paid-a", 100, 300), freeChat("free-a:free"), freeChat("free-b:free"))
 	f.preset("paid-a")
-	sh := f.cl.Presets["text"]
+	sh := f.cl.Names["text"]
 	sh.Excluded = []string{"free-a:free"}
 	pool := EffectivePool(f.cfg, f.snap, f.pool, f.cl, sh, now)
 	for _, id := range pool {
@@ -921,7 +921,7 @@ func TestExcludedFreeModelIsNotAddedAutomatically(t *testing.T) {
 func TestAutoAddOffKeepsFreeModelsOut(t *testing.T) {
 	f := fixture(chat("paid-a", 100, 300), freeChat("free-a:free"))
 	f.preset("paid-a")
-	sh := f.cl.Presets["text"]
+	sh := f.cl.Names["text"]
 	off := false
 	sh.AutoAdd = &off
 	if pool := EffectivePool(f.cfg, f.snap, f.pool, f.cl, sh, now); len(pool) != 1 || pool[0] != "paid-a" {

@@ -407,8 +407,8 @@ func (a *App) ProbeKeys(ctx context.Context) {
 // generated preset would guess at both (ADR 0019). This is kept as a no-op so the probe loop can call it.
 func (a *App) seedPresets() {}
 
-func clonePresets(m map[string]config.Preset) map[string]config.Preset {
-	out := make(map[string]config.Preset, len(m))
+func cloneNames(m map[string]config.ModelName) map[string]config.ModelName {
+	out := make(map[string]config.ModelName, len(m))
 	for k, v := range m {
 		out[k] = v
 	}
@@ -667,12 +667,12 @@ func (a *App) Describe() string {
 	if s := a.Cat.Snapshot(); s != nil {
 		n = len(s.Models)
 	}
-	keys, presets := 0, 0
+	keys, namesCount := 0, 0
 	for _, p := range c.Providers {
 		keys += len(p.Keys)
 	}
 	for _, cl := range c.Clients {
-		presets += len(cl.Presets)
+		namesCount += len(cl.Names)
 	}
-	return fmt.Sprintf("xellter %s: %d providers, %d clients, %d upstream keys, %d presets, %d catalog models, listening on %s", Version, len(c.Providers), len(c.Clients), keys, presets, n, c.Server.Listen)
+	return fmt.Sprintf("xellter %s: %d providers, %d clients, %d upstream keys, %d names, %d catalog models, listening on %s", Version, len(c.Providers), len(c.Clients), keys, namesCount, n, c.Server.Listen)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/effort"
+	"github.com/axellageraldinc/xellter/internal/provider"
 	"github.com/axellageraldinc/xellter/internal/proxy"
 	"github.com/axellageraldinc/xellter/internal/rank"
 	"github.com/axellageraldinc/xellter/internal/route"
@@ -45,7 +46,7 @@ var categoryLabel = map[string]string{
 // presetLabel is what the panel calls a preset's kind: the category's label, or "Voice Conversation" for the chat preset of
 // that name, so two chat presets are never both shown as "Text".
 func presetLabel(name, category string) string {
-	if category == "chat" && name == config.VoicePreset {
+	if category == "chat" && name == config.VoiceName {
 		return "Voice Conversation"
 	}
 	return categoryLabel[category]
@@ -64,30 +65,28 @@ func purposeOptions() []option {
 	return out
 }
 
-func optimizationOptions() []option {
-	out := make([]option, 0, len(config.Optimizations))
-	for _, o := range config.Optimizations {
+func presetOptions() []option {
+	out := make([]option, 0, len(config.Presets))
+	for _, o := range config.Presets {
 		out = append(out, option{o, optimizationLabel[o]})
 	}
 	return out
 }
 
-// categoryOption is one preset a client may hold: the category and how the
-// panel names it. The preset itself is named by the owner (ADR 0021), so the
-// suggested name is only a starting point.
+// categoryOption is one category a client may create a model name for.
 type categoryOption struct {
 	Category string `json:"category"`
-	Preset   string `json:"preset"`
+	Name     string `json:"name"`
 	Label    string `json:"label"`
-	Fixed    bool   `json:"fixed"` // a preset with a purpose of its own: its name is fixed, so the client holds it once (ADR 0038)
+	Fixed    bool   `json:"fixed"` // fixed model name (ADR 0038)
 }
 
 func categoryOptions() []categoryOption {
 	out := make([]categoryOption, 0, len(config.Categories))
 	for _, c := range config.Categories {
-		out = append(out, categoryOption{Category: c, Preset: config.PresetName(c), Label: categoryLabel[c]})
+		out = append(out, categoryOption{Category: c, Name: config.DefaultNameForCategory(c), Label: categoryLabel[c]})
 		if c == "chat" {
-			out = append(out, categoryOption{Category: c, Preset: config.VoicePreset, Label: "Voice Conversation", Fixed: true})
+			out = append(out, categoryOption{Category: c, Name: config.VoiceName, Label: "Voice Conversation", Fixed: true})
 		}
 	}
 	return out
@@ -116,40 +115,39 @@ type keyRow struct {
 	LastError    string    `json:"last_error"`
 	LastOK       time.Time `json:"last_ok"`
 	Tier         string    `json:"tier"`
-	State        string    `json:"state"`             // ready | paused | no secret | unchecked
-	Capability   string    `json:"capability"`        // "" (a model key) | search
-	Provider     string    `json:"provider"`          // the upstream the key belongs to
-	Clients      []string  `json:"clients,omitempty"` // empty = shared across all clients
+	State        string    `json:"state"`      // ready | paused | no secret | unchecked
+	Capability   string    `json:"capability"` // "" (a model key) | search
+	Provider     string    `json:"provider"`   // the upstream the key belongs to
 }
 
-// presetRow is the summary of one preset a client holds.
-type presetRow struct {
-	Name              string `json:"name"`
-	Category          string `json:"category"`
-	Label             string `json:"label"`
-	Optimization      string `json:"optimization"`
-	OptimizationLabel string `json:"optimization_label"`
-	Pool              int    `json:"pool"`    // models the owner picked
-	Serving           int    `json:"serving"` // models in the ranked list
-	Top               string `json:"top"`     // the model that goes first
-	Rejected          int    `json:"rejected"`
-	Unranked          int    `json:"unranked"`
+// nameRow is the summary of one model name a client holds.
+type nameRow struct {
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+	Label       string `json:"label"`
+	Preset      string `json:"preset"`
+	PresetLabel string `json:"preset_label"`
+	Pool        int    `json:"pool"`    // models the owner picked
+	Serving     int    `json:"serving"` // models in the ranked list
+	Top         string `json:"top"`     // the model that goes first
+	Rejected    int    `json:"rejected"`
+	Unranked    int    `json:"unranked"`
 }
 
 // clientRow is one client in the list.
 type clientRow struct {
-	Name         string      `json:"name"`
-	Enabled      bool        `json:"enabled"`
-	Purpose      string      `json:"purpose"`
-	PurposeLabel string      `json:"purpose_label"`
-	KeyHint      string      `json:"key_hint"` // hint of the client's xellter key, never the key
-	Note         string      `json:"note"`
-	Keys         []keyRow    `json:"keys"`
-	Presets      []presetRow `json:"presets"`
-	Requests     int         `json:"requests_24h"`
-	Errors       int         `json:"errors_24h"`
-	Cost         float64     `json:"cost_24h"`
-	RTKSaved     int64       `json:"rtk_saved_24h"`
+	Name         string    `json:"name"`
+	Enabled      bool      `json:"enabled"`
+	Purpose      string    `json:"purpose"`
+	PurposeLabel string    `json:"purpose_label"`
+	KeyHint      string    `json:"key_hint"` // hint of the client's xellter key, never the key
+	Note         string    `json:"note"`
+	Keys         []keyRow  `json:"keys"`
+	Names        []nameRow `json:"names"`
+	Requests     int       `json:"requests_24h"`
+	Errors       int       `json:"errors_24h"`
+	Cost         float64   `json:"cost_24h"`
+	RTKSaved     int64     `json:"rtk_saved_24h"`
 }
 
 // ---- overview ----
@@ -167,7 +165,7 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 		"computed_at":      h.a.Rt.Computed(),
 		"routing":          cfg.Routing,
 		"purposes":         purposeOptions(),
-		"optimizations":    optimizationOptions(),
+		"presets":          presetOptions(),
 		"categories":       categoryOptions(),
 		"provider_types":   config.ProviderTypes,
 		"display_currency": cfg.Server.DisplayCurrency,
@@ -229,7 +227,7 @@ func (h *Handler) clientRows(cfg *config.Config, now time.Time, window time.Dura
 		u := usage[cl.Name]
 		row := clientRow{
 			Name: cl.Name, Enabled: cl.Enabled, Purpose: cl.Purpose, PurposeLabel: purposeLabel[cl.Purpose],
-			KeyHint: cl.KeyHint, Note: cl.Note, Keys: h.keyRows(cl, now), Presets: h.presetRows(cl),
+			KeyHint: cl.KeyHint, Note: cl.Note, Keys: h.keyRows(cl, now), Names: h.nameRows(cl),
 			Requests: u.Requests, Errors: u.Errors, Cost: u.Cost, RTKSaved: u.RTKSaved,
 		}
 		rows = append(rows, row)
@@ -245,7 +243,6 @@ func (h *Handler) keyRow(k *upstream.Key, now time.Time) keyRow {
 		Name: st.Label, Hint: keyHint(k), HasSecret: st.HasSecret, Probed: k.Probed(), Unrestricted: st.Unrestricted,
 		Allowed: len(st.Learned), Blocked: len(st.Blocked), CooldownEnd: st.CooldownEnd, BreakerEnd: st.BreakerEnd,
 		LastError: st.LastError, LastOK: st.LastOK, Tier: st.Tier, Capability: k.Capability(), Provider: k.Provider(),
-		Clients: st.Clients,
 	}
 	switch {
 	case !row.HasSecret:
@@ -291,22 +288,22 @@ func (h *Handler) providerKeyRows(providerID string, now time.Time) []keyRow {
 	return out
 }
 
-// presetRows summarizes every preset of a client from the live rankings.
-func (h *Handler) presetRows(cl *config.Client) []presetRow {
+// nameRows summarizes every model name of a client from the live rankings.
+func (h *Handler) nameRows(cl *config.Client) []nameRow {
 	rk := h.a.Rt.Rankings()
-	names := make([]string, 0, len(cl.Presets))
-	for n := range cl.Presets {
+	names := make([]string, 0, len(cl.Names))
+	for n := range cl.Names {
 		names = append(names, n)
 	}
 	sort.Slice(names, func(i, j int) bool {
-		return presetOrder(cl.Presets[names[i]].Category, names[i]) < presetOrder(cl.Presets[names[j]].Category, names[j])
+		return presetOrder(cl.Names[names[i]].Category, names[i]) < presetOrder(cl.Names[names[j]].Category, names[j])
 	})
-	rows := make([]presetRow, 0, len(names))
+	rows := make([]nameRow, 0, len(names))
 	for _, n := range names {
-		p := cl.Presets[n]
-		row := presetRow{
+		p := cl.Names[n]
+		row := nameRow{
 			Name: n, Category: p.Category, Label: presetLabel(n, p.Category),
-			Optimization: p.Optimization, OptimizationLabel: optimizationLabel[p.Optimization], Pool: len(p.Models),
+			Preset: p.Preset, PresetLabel: optimizationLabel[p.Preset], Pool: len(p.Models),
 		}
 		if x := rk[rank.Key(cl.Name, n)]; x != nil {
 			row.Serving, row.Rejected, row.Unranked = len(x.Candidates), len(x.Rejected), len(x.Unranked)
@@ -354,18 +351,18 @@ func (h *Handler) alerts(snap *catalog.Snapshot, clients []clientRow, accts []up
 				add("warn", fmt.Sprintf("%s: key %q is paused after errors%s.", c.Name, k.Name, lastErr(k.LastError)), c.Name)
 			}
 		}
-		for _, p := range c.Presets {
+		for _, p := range c.Names {
 			switch {
 			case p.Pool == 0 && p.Serving+p.Rejected+p.Unranked == 0: // free, promo and local models join the pool on their own
-				add("info", fmt.Sprintf("%s: preset %q has no models picked yet.", c.Name, p.Name), c.Name)
+				add("info", fmt.Sprintf("%s: model name %q has no models picked yet.", c.Name, p.Name), c.Name)
 			case p.Top == "" && len(c.Keys) > 0:
-				add("warn", fmt.Sprintf("%s: preset %q has no usable model right now.", c.Name, p.Name), c.Name)
+				add("warn", fmt.Sprintf("%s: model name %q has no usable model right now.", c.Name, p.Name), c.Name)
 			}
 		}
 	}
 	for _, a := range accts {
 		if a.QuotaKey == "" && a.Plan != "" {
-			add("info", fmt.Sprintf("%s plan usage is estimated. Add its account key (Overview, Providers) to read the real numbers.", a.Provider), "")
+			add("info", fmt.Sprintf("%s plan usage is estimated. Add its account key on the Providers page to read the real numbers.", a.Provider), "")
 		}
 		for name, w := range a.Windows {
 			switch {
@@ -430,24 +427,19 @@ func cloneConfig(c *config.Config) config.Config {
 	next := *c
 	next.Providers = make([]config.Provider, len(c.Providers))
 	for i, p := range c.Providers {
-		keys := make([]config.ProviderKey, len(p.Keys))
-		for j, k := range p.Keys {
-			k.Clients = append([]string(nil), k.Clients...)
-			keys[j] = k
-		}
-		p.Keys = keys
+		p.Keys = append([]config.ProviderKey(nil), p.Keys...)
 		next.Providers[i] = p
 	}
 	next.Clients = make([]config.Client, len(c.Clients))
 	for i, cl := range c.Clients {
-		cl.Presets = clonePresets(cl.Presets)
+		cl.Names = cloneNames(cl.Names)
 		next.Clients[i] = cl
 	}
 	return next
 }
 
-func clonePresets(m map[string]config.Preset) map[string]config.Preset {
-	out := make(map[string]config.Preset, len(m))
+func cloneNames(m map[string]config.ModelName) map[string]config.ModelName {
+	out := make(map[string]config.ModelName, len(m))
 	for k, v := range m {
 		v.Models = append([]string{}, v.Models...)
 		v.Excluded = append([]string(nil), v.Excluded...)
@@ -478,10 +470,10 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 		cfg := h.a.Cfg()
 		now := time.Now()
 		jok(w, map[string]any{
-			"clients":       h.clientRows(cfg, now, 24*time.Hour),
-			"purposes":      purposeOptions(),
-			"optimizations": optimizationOptions(),
-			"providers":     h.providerOptions(cfg, now),
+			"clients":   h.clientRows(cfg, now, 24*time.Hour),
+			"purposes":  purposeOptions(),
+			"presets":   presetOptions(),
+			"providers": h.providerOptions(cfg, now),
 		})
 		return
 	}
@@ -515,7 +507,7 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 		if purpose == "" {
 			purpose = "general"
 		}
-		cl := config.Client{Name: in.Name, Enabled: true, Purpose: purpose, KeyHash: hash, KeyHint: hint, Note: in.Note, Presets: map[string]config.Preset{}}
+		cl := config.Client{Name: in.Name, Enabled: true, Purpose: purpose, KeyHash: hash, KeyHint: hint, Note: in.Note, Names: map[string]config.ModelName{}}
 		if k := strings.TrimSpace(in.Key); k != "" && len(next.Providers) > 0 {
 			pIdx := 0
 			if in.Provider != "" {
@@ -533,7 +525,7 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 			kname = strings.Join(strings.Fields(kname), "-")
 			secretEnv, secretVal = envName(next.Providers[pIdx].ID, kname), k
 			next.Providers[pIdx].Keys = append(next.Providers[pIdx].Keys, config.ProviderKey{
-				Name: kname, KeyEnv: secretEnv, Clients: []string{in.Name},
+				Name: kname, KeyEnv: secretEnv,
 			})
 		}
 		next.Clients = append(next.Clients, cl)
@@ -569,21 +561,6 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 			kept = append(kept, c)
 		}
 		next.Clients = kept
-		for i := range next.Providers {
-			for j := range next.Providers[i].Keys {
-				cs := next.Providers[i].Keys[j].Clients
-				if len(cs) == 0 {
-					continue
-				}
-				filtered := cs[:0:0]
-				for _, cn := range cs {
-					if cn != in.Name {
-						filtered = append(filtered, cn)
-					}
-				}
-				next.Providers[i].Keys[j].Clients = filtered
-			}
-		}
 		key = ""
 	default:
 		jerr(w, 400, "action must be create, update, rotate or delete")
@@ -626,24 +603,67 @@ func envName(provider, key string) string {
 
 // providerOption is one upstream provider as the panel lists it.
 type providerOption struct {
-	ID      string   `json:"id"`
-	Type    string   `json:"type"`
-	BaseURL string   `json:"base_url"`
-	Models  int      `json:"models"`
-	Keys    int      `json:"keys"`
-	KeyRows []keyRow `json:"key_rows"`
+	ID                   string                  `json:"id"`
+	Type                 string                  `json:"type"`
+	BaseURL              string                  `json:"base_url"`
+	Models               int                     `json:"models"`
+	Keys                 int                     `json:"keys"`
+	KeyRows              []keyRow                `json:"key_rows"`
+	AccountKeyConfigured bool                    `json:"account_key_configured"`
+	SupportsAccountKey   bool                    `json:"supports_account_key"`
+	Account              *upstream.AccountStatus `json:"account,omitempty"`
+	Usage24h             store.ProviderUsageRow  `json:"usage_24h"`
+	Usage30d             store.ProviderUsageRow  `json:"usage_30d"`
 }
 
 func (h *Handler) providerOptions(cfg *config.Config, now time.Time) []providerOption {
+	list := cfg.ProviderList()
+	ids := make([]string, 0, len(list))
+	bare := ""
+	for _, pc := range list {
+		ids = append(ids, pc.ID)
+		if pc.BareIDs && bare == "" {
+			bare = pc.ID
+		}
+	}
+	u24, _ := h.a.St.ProviderUsage(now.Add(-24*time.Hour), ids, bare)
+	u30, _ := h.a.St.ProviderUsage(now.Add(-30*24*time.Hour), ids, bare)
+
+	acctMap := map[string]upstream.AccountStatus{}
+	if snap := h.a.Cat.Snapshot(); snap != nil {
+		for _, a := range h.a.Pool.Accounts() {
+			st := a.Status(snap, now)
+			acctMap[st.Provider] = st
+		}
+	}
+	roKeys := map[string]bool{}
+	for _, k := range h.a.Pool.Keys() {
+		if k.ReadOnly() && k.Secret() != "" {
+			roKeys[k.Provider()] = true
+		}
+	}
+
 	var out []providerOption
 	idx := map[string]int{}
-	for _, pc := range cfg.ProviderList() {
+	for _, pc := range list {
 		idx[pc.ID] = len(out)
 		krows := h.providerKeyRows(pc.ID, now)
 		if krows == nil {
 			krows = []keyRow{}
 		}
-		out = append(out, providerOption{ID: pc.ID, Type: pc.Type, BaseURL: pc.BaseURL, Keys: len(pc.Keys), KeyRows: krows})
+		_, supportsAcct := provider.Get(pc.Type).(provider.AccountPoller)
+		opt := providerOption{
+			ID: pc.ID, Type: pc.Type, BaseURL: pc.BaseURL, Keys: len(pc.Keys), KeyRows: krows,
+			AccountKeyConfigured: roKeys[pc.ID],
+			SupportsAccountKey:   supportsAcct,
+			Usage24h:             u24[pc.ID],
+			Usage30d:             u30[pc.ID],
+		}
+		if a, ok := acctMap[pc.ID]; ok {
+			ac := a
+			opt.Account = &ac
+		}
+		out = append(out, opt)
 	}
 	if snap := h.a.Cat.Snapshot(); snap != nil {
 		for _, m := range snap.Models {
@@ -657,14 +677,12 @@ func (h *Handler) providerOptions(cfg *config.Config, now time.Time) []providerO
 
 func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Provider   string   `json:"provider"`
-		Client     string   `json:"client"` // optional legacy/convenience: scopes key to [client]
-		Clients    []string `json:"clients"`
-		Capability string   `json:"capability"`
-		Action     string   `json:"action"` // add | remove | replace | rename | scope
-		Name       string   `json:"name"`
-		New        string   `json:"new_name"`
-		Key        string   `json:"key"`
+		Provider   string `json:"provider"`
+		Capability string `json:"capability"`
+		Action     string `json:"action"` // add | remove | replace | rename
+		Name       string `json:"name"`
+		New        string `json:"new_name"`
+		Key        string `json:"key"`
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
 		jerr(w, 400, "POST {provider, action, name, key}")
@@ -695,12 +713,8 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 422, "a name and the key are required")
 			return
 		}
-		clients := in.Clients
-		if len(clients) == 0 && in.Client != "" {
-			clients = []string{in.Client}
-		}
 		env := envName(prov.ID, in.Name)
-		prov.Keys = append(prov.Keys, config.ProviderKey{Name: in.Name, KeyEnv: env, Capability: in.Capability, Clients: clients})
+		prov.Keys = append(prov.Keys, config.ProviderKey{Name: in.Name, KeyEnv: env, Capability: in.Capability})
 		if err := config.Normalize(&next); err != nil {
 			jerr(w, 422, err.Error())
 			return
@@ -754,19 +768,6 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 		}
 		jerr(w, 404, "no such key")
 		return
-	case "scope":
-		found := false
-		for i := range prov.Keys {
-			if prov.Keys[i].Name == in.Name {
-				prov.Keys[i].Clients = in.Clients
-				found = true
-				break
-			}
-		}
-		if !found {
-			jerr(w, 404, "no such key")
-			return
-		}
 	case "remove":
 		kept := prov.Keys[:0:0]
 		for _, k := range prov.Keys {
@@ -778,7 +779,7 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 		}
 		prov.Keys = kept
 	default:
-		jerr(w, 400, "action must be add, remove, replace, rename or scope")
+		jerr(w, 400, "action must be add, remove, replace or rename")
 		return
 	}
 	if err := h.a.Apply(&next); err != nil {
@@ -839,7 +840,17 @@ func (h *Handler) accountKey(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	if r.Method == http.MethodGet {
-		jok(w, map[string]any{"providers": h.providerOptions(h.a.Cfg(), now), "types": config.ProviderTypes})
+		cfg := h.a.Cfg()
+		fx := cfg.Server.USDIDR
+		if snap := h.a.Cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
+			fx = snap.USDIDR
+		}
+		jok(w, map[string]any{
+			"providers":        h.providerOptions(cfg, now),
+			"types":            config.ProviderTypes,
+			"display_currency": cfg.Server.DisplayCurrency,
+			"usd_idr":          fx,
+		})
 		return
 	}
 	var in struct {
@@ -896,7 +907,7 @@ func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, cl := range next.Clients {
-			for name, p := range cl.Presets {
+			for name, p := range cl.Names {
 				for _, m := range p.Models {
 					if strings.HasPrefix(m, in.ID+"/") {
 						jerr(w, 422, fmt.Sprintf("client %q preset %q still lists %s; untick it first", cl.Name, name, m))
@@ -936,33 +947,30 @@ type clientView struct {
 	Note    string `json:"note"`
 }
 
-// presetView is one preset with its live ranking and its eviction state.
-type presetView struct {
-	Name              string   `json:"name"`
-	Category          string   `json:"category"`
-	Label             string   `json:"label"`
-	Optimization      string   `json:"optimization"`
-	OptimizationLabel string   `json:"optimization_label"`
-	Models            []string `json:"models"`
-	AutoModels        []string `json:"auto_models"` // free and promo models xellter added on its own
-	// FreeModels is every free or promo model xellter would add to this preset, including the ones the owner
+// nameView is one model name with its live ranking and its eviction state.
+type nameView struct {
+	Name        string   `json:"name"`
+	Category    string   `json:"category"`
+	Label       string   `json:"label"`
+	Preset      string   `json:"preset"`
+	PresetLabel string   `json:"preset_label"`
+	Models      []string `json:"models"`
+	AutoModels  []string `json:"auto_models"` // free and promo models xellter added on its own
+	// FreeModels is every free or promo model xellter would add to this name, including the ones the owner
 	// also ticked by hand: unticking one of those must be recorded in Excluded, or it comes straight back.
 	FreeModels []string `json:"free_models"`
 	// ExcludedModels are free or promo models xellter would add but the owner unticked (ADR 0035).
-	ExcludedModels []string `json:"excluded_models"`
-	Excluded       []string `json:"excluded"` // the whole saved list, what the panel sends back
-	AutoAdd        bool     `json:"auto_add"` // free and discounted models join the pool on their own
-	Sticky         bool     `json:"sticky"`   // a session keeps one model for its whole life
-	// DailyCapIDR is the most the preset may spend in a day, in rupiah; 0 is no limit (ADR 0043). SpentTodayIDR is
-	// what it has spent since midnight.
-	DailyCapUSD   float64              `json:"daily_cap_usd"`
-	SpentTodayUSD float64              `json:"spent_today_usd"`
-	Ranking       *rank.Ranking        `json:"ranking"`
-	Evictions     map[string]time.Time `json:"evictions"`
-	OutOfService  []route.Out          `json:"out_of_service"` // the same models, with the reason each is out
-	// Stats is how each model did in this preset over the last 24 hours; History is who was taken out and why.
-	Stats   map[string]*store.PresetModelStat `json:"stats"`
-	History []store.ModelEvent                `json:"history"`
+	ExcludedModels []string                          `json:"excluded_models"`
+	Excluded       []string                          `json:"excluded"` // the whole saved list, what the panel sends back
+	AutoAdd        bool                              `json:"auto_add"` // free and discounted models join the pool on their own
+	Sticky         bool                              `json:"sticky"`   // a session keeps one model for its whole life
+	DailyCapUSD    float64                           `json:"daily_cap_usd"`
+	SpentTodayUSD  float64                           `json:"spent_today_usd"`
+	Ranking        *rank.Ranking                     `json:"ranking"`
+	Evictions      map[string]time.Time              `json:"evictions"`
+	OutOfService   []route.Out                       `json:"out_of_service"` // the same models, with the reason each is out
+	Stats          map[string]*store.PresetModelStat `json:"stats"`
+	History        []store.ModelEvent                `json:"history"`
 }
 
 func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
@@ -982,16 +990,16 @@ func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rk := h.a.Rt.Rankings()
-	names := make([]string, 0, len(cl.Presets))
-	for n := range cl.Presets {
+	names := make([]string, 0, len(cl.Names))
+	for n := range cl.Names {
 		names = append(names, n)
 	}
 	sort.Slice(names, func(i, j int) bool {
-		return presetOrder(cl.Presets[names[i]].Category, names[i]) < presetOrder(cl.Presets[names[j]].Category, names[j])
+		return presetOrder(cl.Names[names[i]].Category, names[i]) < presetOrder(cl.Names[names[j]].Category, names[j])
 	})
-	presets := make([]presetView, 0, len(names))
+	views := make([]nameView, 0, len(names))
 	for _, n := range names {
-		p := cl.Presets[n]
+		p := cl.Names[n]
 		own := map[string]bool{}
 		for _, id := range p.Models {
 			own[id] = true
@@ -1012,9 +1020,9 @@ func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
 				auto = append(auto, id)
 			}
 		}
-		presets = append(presets, presetView{
+		views = append(views, nameView{
 			Name: n, Category: p.Category, Label: presetLabel(n, p.Category),
-			Optimization: p.Optimization, OptimizationLabel: optimizationLabel[p.Optimization],
+			Preset: p.Preset, PresetLabel: optimizationLabel[p.Preset],
 			Models: append([]string{}, p.Models...), AutoModels: auto, FreeModels: free, ExcludedModels: excluded, Excluded: append([]string{}, p.Excluded...), Sticky: p.IsSticky(), AutoAdd: p.IsAutoAdd(),
 			DailyCapUSD: p.DailyCapUSD, SpentTodayUSD: h.a.Px.PresetSpentToday(cl.Name, n),
 			Ranking:      rk[rank.Key(cl.Name, n)],
@@ -1024,38 +1032,43 @@ func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
 			History:      h.a.St.ModelEvents(cl.Name, n, 30),
 		})
 	}
+	fx := cfg.Server.USDIDR
+	if snap := h.a.Cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
+		fx = snap.USDIDR
+	}
 	jok(w, map[string]any{
-		"client":        clientView{Name: cl.Name, Enabled: cl.Enabled, Purpose: cl.Purpose, KeyHint: cl.KeyHint, Note: cl.Note},
-		"row":           row,
-		"keys":          h.keyRows(cl, now),
-		"presets":       presets,
-		"purposes":      purposeOptions(),
-		"optimizations": optimizationOptions(),
-		"categories":    categoryOptions(),
-		"providers":     h.providerOptions(cfg, now),
-		"computed_at":   h.a.Rt.Computed(),
-		"routing":       cfg.Routing,
+		"client":           clientView{Name: cl.Name, Enabled: cl.Enabled, Purpose: cl.Purpose, KeyHint: cl.KeyHint, Note: cl.Note},
+		"row":              row,
+		"names":            views,
+		"purposes":         purposeOptions(),
+		"presets":          presetOptions(),
+		"categories":       categoryOptions(),
+		"computed_at":      h.a.Rt.Computed(),
+		"routing":          cfg.Routing,
+		"display_currency": cfg.Server.DisplayCurrency,
+		"usd_idr":          fx,
 	})
 }
 
-// ---- presets ----
+// ---- model names ----
 
-func (h *Handler) presets(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) names(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Client       string    `json:"client"`
 		Action       string    `json:"action"` // save | delete | rename
-		Preset       string    `json:"preset"`
+		Name         string    `json:"name"`
+		Preset       string    `json:"preset"`       // routing preset (cheapest|balanced|best_quality|fastest); also legacy name fallback
+		Optimization string    `json:"optimization"` // legacy field for preset
 		NewName      string    `json:"new_name"`
 		Category     string    `json:"category"`
-		Optimization string    `json:"optimization"`
 		Models       []string  `json:"models"`
-		Sticky       *bool     `json:"sticky"`        // absent keeps what the preset has
-		AutoAdd      *bool     `json:"auto_add"`      // absent keeps what the preset has
-		Excluded     *[]string `json:"excluded"`      // absent keeps what the preset has
-		DailyCapUSD  *float64  `json:"daily_cap_usd"` // absent keeps what the preset has; 0 removes the cap
+		Sticky       *bool     `json:"sticky"`        // absent keeps what the model name has
+		AutoAdd      *bool     `json:"auto_add"`      // absent keeps what the model name has
+		Excluded     *[]string `json:"excluded"`      // absent keeps what the model name has
+		DailyCapUSD  *float64  `json:"daily_cap_usd"` // absent keeps what the model name has; 0 removes the cap
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
-		jerr(w, 400, "POST {client, action, preset, category, optimization, models, sticky}")
+		jerr(w, 400, "POST {client, action, name, category, preset, models, sticky}")
 		return
 	}
 	next := cloneConfig(h.a.Cfg())
@@ -1064,30 +1077,36 @@ func (h *Handler) presets(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 404, "no such client")
 		return
 	}
-	name := strings.TrimSpace(in.Preset)
+	name := strings.TrimSpace(in.Name)
+	routingPreset := strings.TrimSpace(in.Preset)
+	if name == "" && routingPreset != "" {
+		// Legacy caller sent {preset: "<model-name>", optimization: "balanced"}.
+		name = routingPreset
+		routingPreset = strings.TrimSpace(in.Optimization)
+	}
+	if routingPreset == "" {
+		routingPreset = strings.TrimSpace(in.Optimization)
+	}
 	if name == "" {
-		jerr(w, 422, "send a preset name")
+		jerr(w, 422, "send a model name")
 		return
 	}
 	switch in.Action {
 	case "save":
 		category := in.Category
 		if category == "" {
-			// A preset written before presets could be renamed carries its category in its name.
-			category = config.CategoryOfPreset(name)
+			category = config.CategoryOfDefaultName(name)
 		}
 		if category == "" {
 			jerr(w, 422, fmt.Sprintf("%q has no category; send one of %v", name, config.Categories))
 			return
 		}
-		// A name is one preset (ADR 0045): saving over an existing one edits it, it never turns it into another kind.
-		if old, ok := cl.Presets[name]; ok && old.Category != "" && old.Category != category {
-			jerr(w, 409, fmt.Sprintf("this client already has a %s preset named %q", old.Category, name))
+		if old, ok := cl.Names[name]; ok && old.Category != "" && old.Category != category {
+			jerr(w, 409, fmt.Sprintf("this client already has a %s model name %q", old.Category, name))
 			return
 		}
-		opt := in.Optimization
-		if opt == "" {
-			opt = "balanced"
+		if routingPreset == "" {
+			routingPreset = "balanced"
 		}
 		models := make([]string, 0, len(in.Models))
 		seen := map[string]bool{}
@@ -1099,19 +1118,18 @@ func (h *Handler) presets(w http.ResponseWriter, r *http.Request) {
 			seen[m] = true
 			models = append(models, m)
 		}
-		sticky := cl.Presets[name].Sticky
+		sticky := cl.Names[name].Sticky
 		if in.Sticky != nil {
 			sticky = new(*in.Sticky)
 		}
-		autoAdd := cl.Presets[name].AutoAdd
+		autoAdd := cl.Names[name].AutoAdd
 		if in.AutoAdd != nil {
 			autoAdd = new(*in.AutoAdd)
 		}
-		excluded := cl.Presets[name].Excluded
+		excluded := cl.Names[name].Excluded
 		if in.Excluded != nil {
 			excluded = *in.Excluded
 		}
-		// A model the owner ticked is in the pool; it cannot also be kept out of it.
 		kept := []string{}
 		for _, m := range excluded {
 			m = strings.TrimSpace(m)
@@ -1122,36 +1140,37 @@ func (h *Handler) presets(w http.ResponseWriter, r *http.Request) {
 		if len(kept) == 0 {
 			kept = nil
 		}
-		dailyCap := cl.Presets[name].DailyCapUSD
+		dailyCap := cl.Names[name].DailyCapUSD
 		if in.DailyCapUSD != nil {
 			dailyCap = *in.DailyCapUSD
 		}
-		cl.Presets[name] = config.Preset{Category: category, Optimization: opt, Models: models, Excluded: kept, Sticky: sticky, AutoAdd: autoAdd, DailyCapUSD: dailyCap}
+		if cl.Names == nil {
+			cl.Names = map[string]config.ModelName{}
+		}
+		cl.Names[name] = config.ModelName{Category: category, Preset: routingPreset, Models: models, Excluded: kept, Sticky: sticky, AutoAdd: autoAdd, DailyCapUSD: dailyCap}
 	case "rename":
 		newName := strings.TrimSpace(in.NewName)
 		if newName == "" {
-			jerr(w, 422, "send the new preset name")
+			jerr(w, 422, "send the new model name")
 			return
 		}
-		old, ok := cl.Presets[name]
+		old, ok := cl.Names[name]
 		if !ok {
-			jerr(w, 404, "no such preset")
+			jerr(w, 404, "no such model name")
 			return
 		}
-		if _, taken := cl.Presets[newName]; taken {
-			jerr(w, 409, fmt.Sprintf("this client already has a preset named %q", newName))
+		if _, taken := cl.Names[newName]; taken {
+			jerr(w, 409, fmt.Sprintf("this client already has a model name %q", newName))
 			return
 		}
-		// The preset keeps its category, its optimization and its pool: only the name the
-		// client asks for changes (ADR 0021).
-		delete(cl.Presets, name)
-		cl.Presets[newName] = old
+		delete(cl.Names, name)
+		cl.Names[newName] = old
 	case "delete":
-		if _, ok := cl.Presets[name]; !ok {
-			jerr(w, 404, "no such preset")
+		if _, ok := cl.Names[name]; !ok {
+			jerr(w, 404, "no such model name")
 			return
 		}
-		delete(cl.Presets, name)
+		delete(cl.Names, name)
 	default:
 		jerr(w, 400, "action must be save, rename or delete")
 		return
@@ -1166,23 +1185,27 @@ func (h *Handler) presets(w http.ResponseWriter, r *http.Request) {
 // ---- ranking ----
 
 func (h *Handler) ranking(w http.ResponseWriter, r *http.Request) {
-	client, preset := r.URL.Query().Get("client"), r.URL.Query().Get("preset")
+	client := r.URL.Query().Get("client")
+	modelName := r.URL.Query().Get("name")
+	if modelName == "" {
+		modelName = r.URL.Query().Get("preset")
+	}
 	rk := h.a.Rt.Rankings()
-	if preset != "" {
-		if x := rk[rank.Key(client, preset)]; x != nil {
+	if modelName != "" {
+		if x := rk[rank.Key(client, modelName)]; x != nil {
 			jok(w, x)
 			return
 		}
-		jerr(w, 404, "no such preset")
+		jerr(w, 404, "no such model name")
 		return
 	}
 	out := map[string]*rank.Ranking{}
 	for _, v := range rk {
 		if v.Client == client {
-			out[v.Preset] = v
+			out[v.Name] = v
 		}
 	}
-	jok(w, map[string]any{"computed_at": h.a.Rt.Computed(), "presets": out})
+	jok(w, map[string]any{"computed_at": h.a.Rt.Computed(), "names": out})
 }
 
 // ---- the model picker's catalog ----

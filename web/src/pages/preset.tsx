@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { Brain, Check, ChevronDown, Pencil, Search, Sparkles, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
-import type { CatalogMix, CatalogRow, PresetView } from '@/lib/types'
+import type { CatalogMix, CatalogRow, NameView } from '@/lib/types'
 import { ctx, money, secs } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
@@ -24,7 +24,7 @@ import { useToast } from '@/components/ui/toast'
 import { BillingBadge } from '@/components/billing-badge'
 import { OutHistory, OutOfServiceList } from '@/components/model-health'
 
-const OPTIMIZATIONS = [
+const PRESETS = [
   { value: 'cheapest', label: 'Cheapest', help: 'Price only: input, output, cache and promos.' },
   { value: 'balanced', label: 'Balanced', help: 'Half price, half quality from the public leaderboards.' },
   { value: 'best_quality', label: 'Best Quality', help: 'The benchmark of this category only.' },
@@ -44,68 +44,65 @@ const KIND_ICON: Record<string, string> = {
 }
 
 /**
- * PresetCard is one preset: its name, its optimization, the models it serves
- * right now, and the pool behind it.
+ * NameCard is one virtual model name: its name, its routing preset, the models
+ * it serves right now, and the pool behind it.
  */
-export function PresetCard({
+export function NameCard({
   client,
-  preset,
+  item,
   onChanged,
 }: {
   client: string
-  preset: PresetView
+  item: NameView
   onChanged: () => void
 }) {
-  const [optimization, setOptimization] = React.useState(preset.optimization)
-  const [models, setModels] = React.useState<string[]>(preset.models)
-  const [excluded, setExcluded] = React.useState<string[]>(preset.excluded ?? [])
-  const [sticky, setSticky] = React.useState(preset.sticky)
-  const [autoAdd, setAutoAdd] = React.useState(preset.auto_add)
-  const [cap, setCap] = React.useState(preset.daily_cap_usd ? String(preset.daily_cap_usd) : '')
+  const [preset, setPreset] = React.useState(item.preset)
+  const [models, setModels] = React.useState<string[]>(item.models)
+  const [excluded, setExcluded] = React.useState<string[]>(item.excluded ?? [])
+  const [sticky, setSticky] = React.useState(item.sticky)
+  const [autoAdd, setAutoAdd] = React.useState(item.auto_add)
+  const [cap, setCap] = React.useState(item.daily_cap_usd ? String(item.daily_cap_usd) : '')
   const [picking, setPicking] = React.useState(false)
   const [renaming, setRenaming] = React.useState(false)
   const toast = useToast()
 
   const dirty =
-    optimization !== preset.optimization ||
-    sticky !== preset.sticky ||
-    autoAdd !== preset.auto_add ||
-    (Number(cap) || 0) !== (preset.daily_cap_usd || 0) ||
-    [...excluded].sort().join('\n') !== [...(preset.excluded ?? [])].sort().join('\n') ||
-    models.length !== preset.models.length ||
-    [...models].sort().join('\n') !== [...preset.models].sort().join('\n')
-  const ranking = preset.ranking
-  const outNow = new Set((preset.out_of_service ?? []).map((o) => o.model))
-  // What is routed right now: the top list without the models that are out, each one replaced by the next
-  // reserve model, as the router does (ADR 0020). The out models are listed under "Out for now".
+    preset !== item.preset ||
+    sticky !== item.sticky ||
+    autoAdd !== item.auto_add ||
+    (Number(cap) || 0) !== (item.daily_cap_usd || 0) ||
+    [...excluded].sort().join('\n') !== [...(item.excluded ?? [])].sort().join('\n') ||
+    models.length !== item.models.length ||
+    [...models].sort().join('\n') !== [...item.models].sort().join('\n')
+  const ranking = item.ranking
+  const outNow = new Set((item.out_of_service ?? []).map((o) => o.model))
   const candidates = React.useMemo(() => {
     const top = ranking?.candidates ?? []
     const live = top.filter((c) => !outNow.has(c.model))
     const fill = (ranking?.reserve ?? []).filter((c) => !outNow.has(c.model)).slice(0, top.length - live.length)
     return [...live, ...fill]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ranking, preset.out_of_service])
+  }, [ranking, item.out_of_service])
 
-  // The card follows the server when it changes underneath it.
   React.useEffect(() => {
-    setOptimization(preset.optimization)
-    setModels(preset.models)
-    setSticky(preset.sticky)
-    setAutoAdd(preset.auto_add)
-    setCap(preset.daily_cap_usd ? String(preset.daily_cap_usd) : '')
-    setExcluded(preset.excluded ?? [])
-  }, [preset.optimization, preset.models, preset.sticky, preset.auto_add, preset.excluded, preset.daily_cap_usd])
+    setPreset(item.preset)
+    setModels(item.models)
+    setSticky(item.sticky)
+    setAutoAdd(item.auto_add)
+    setCap(item.daily_cap_usd ? String(item.daily_cap_usd) : '')
+    setExcluded(item.excluded ?? [])
+  }, [item.preset, item.models, item.sticky, item.auto_add, item.excluded, item.daily_cap_usd])
 
   async function save() {
     try {
-      await api('presets', {
+      await api('names', {
         method: 'POST',
         body: {
           client,
           action: 'save',
-          preset: preset.name,
-          category: preset.category,
-          optimization,
+          name: item.name,
+          category: item.category,
+          preset,
           models,
           excluded,
           sticky,
@@ -113,7 +110,7 @@ export function PresetCard({
           daily_cap_usd: Math.max(0, Number(cap) || 0),
         },
       })
-      toast.push('Preset saved')
+      toast.push('Model name saved')
       onChanged()
     } catch (e) {
       toast.push((e as Error).message, 'bad')
@@ -121,11 +118,11 @@ export function PresetCard({
   }
 
   async function remove() {
-    if (!confirm(`Delete preset “${preset.name}” of ${client}? Apps asking for it get an error until you add it again.`))
+    if (!confirm(`Delete model name “${item.name}” of ${client}? Apps asking for it get an error until you add it again.`))
       return
     try {
-      await api('presets', { method: 'POST', body: { client, action: 'delete', preset: preset.name } })
-      toast.push('Preset deleted')
+      await api('names', { method: 'POST', body: { client, action: 'delete', name: item.name } })
+      toast.push('Model name deleted')
       onChanged()
     } catch (e) {
       toast.push((e as Error).message, 'bad')
@@ -140,25 +137,25 @@ export function PresetCard({
             className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary-soft text-xs font-semibold text-primary-text"
             aria-hidden
           >
-            {KIND_ICON[preset.category] ?? 'P'}
+            {KIND_ICON[item.category] ?? 'M'}
           </span>
           <div className="min-w-0">
             <CardTitle className="flex items-center gap-2">
-              <span className="truncate">{preset.name}</span>
+              <span className="truncate">{item.name}</span>
               {dirty && <Badge tone="warning">unsaved</Badge>}
             </CardTitle>
             <div className="mt-0.5 text-xs text-text-muted">
-              {preset.label} · {models.length} in the pool
-              {preset.auto_models.length > 0 && ` · ${preset.auto_models.length} added automatically`} ·{' '}
+              {item.label} · {models.length} in the pool
+              {item.auto_models.length > 0 && ` · ${item.auto_models.length} added automatically`} ·{' '}
               {candidates.length} serving
             </div>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="icon-sm" title="Rename this preset" onClick={() => setRenaming(true)}>
+          <Button variant="ghost" size="icon-sm" title="Rename this model name" onClick={() => setRenaming(true)}>
             <Pencil />
           </Button>
-          <Button variant="ghost" size="icon-sm" title="Delete this preset" onClick={remove}>
+          <Button variant="ghost" size="icon-sm" title="Delete this model name" onClick={remove}>
             <Trash2 />
           </Button>
         </div>
@@ -166,16 +163,16 @@ export function PresetCard({
 
       <CardContent className="flex min-h-0 flex-1 flex-col gap-4">
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Optimization" hint={OPTIMIZATIONS.find((o) => o.value === optimization)?.help}>
+          <Field label="Preset" hint={PRESETS.find((o) => o.value === preset)?.help}>
             <Select
-              value={optimization}
-              onValueChange={(v) => setOptimization(v as typeof optimization)}
+              value={preset}
+              onValueChange={(v) => setPreset(v as typeof preset)}
             >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {OPTIMIZATIONS.map((o) => (
+                {PRESETS.map((o) => (
                   <SelectItem key={o.value} value={o.value}>
                     {o.label}
                   </SelectItem>
@@ -183,7 +180,7 @@ export function PresetCard({
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Pool" hint="Every model you tick is in the pool; the optimization only orders it.">
+          <Field label="Pool" hint="Every model you tick is in the pool; the preset only orders it.">
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" className="flex-1" onClick={() => setPicking(true)}>
                 Choose models
@@ -237,9 +234,9 @@ export function PresetCard({
           <div className="min-w-0">
             <div className="text-xs font-medium text-text-secondary">Daily cap</div>
             <div className="mt-0.5 text-xs text-text-muted">
-              {preset.daily_cap_usd > 0
-                ? `${money(preset.spent_today_usd)} of ${money(preset.daily_cap_usd)} spent today. At the cap this preset refuses requests until midnight.`
-                : 'No limit. Set a USD amount to stop this preset for the rest of the day once it is spent.'}
+              {item.daily_cap_usd > 0
+                ? `${money(item.spent_today_usd)} of ${money(item.daily_cap_usd)} spent today. At the cap this model name refuses requests until midnight.`
+                : 'No limit. Set a USD amount to stop this model name for the rest of the day once it is spent.'}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -260,29 +257,29 @@ export function PresetCard({
 
         {/* The models that are free or discounted and that xellter put in the
             pool by itself. They come and go on their own. */}
-        {(preset.auto_models.length > 0 || preset.excluded_models?.length > 0) && (
+        {(item.auto_models.length > 0 || item.excluded_models?.length > 0) && (
           <div className="rounded-md border border-accent/25 bg-accent-soft/50 px-3 py-2.5">
             <div className="flex items-center gap-2">
               <Sparkles className="size-3.5 shrink-0 text-accent-text" />
               <span className="text-xs font-medium text-accent-text">
-                {preset.auto_models.length} free or discounted model
-                {preset.auto_models.length === 1 ? '' : 's'} added automatically
+                {item.auto_models.length} free or discounted model
+                {item.auto_models.length === 1 ? '' : 's'} added automatically
               </span>
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1">
-              {preset.auto_models.map((m) => (
+              {item.auto_models.map((m) => (
                 <span key={m} className="mono rounded-sm bg-surface px-1.5 py-0.5 text-[11px] text-text-secondary">
                   {m}
                 </span>
               ))}
             </div>
-            {preset.excluded_models?.length > 0 && (
+            {item.excluded_models?.length > 0 && (
               <div className="mt-2 border-t border-accent/20 pt-2">
                 <div className="text-xs text-text-muted">
-                  {preset.excluded_models.length} removed on purpose, so they are not added again:
+                  {item.excluded_models.length} removed on purpose, so they are not added again:
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  {preset.excluded_models.map((m) => (
+                  {item.excluded_models.map((m) => (
                     <span key={m} className="mono rounded-sm bg-surface px-1.5 py-0.5 text-[11px] text-text-muted line-through">
                       {m}
                     </span>
@@ -324,7 +321,7 @@ export function PresetCard({
                     <TD className="tabular text-right">{c.score.toFixed(3)}</TD>
                     <TD className="tabular text-xs whitespace-nowrap text-text-muted" data-testid="model-stat">
                       {(() => {
-                        const st = preset.stats?.[c.model]
+                        const st = item.stats?.[c.model]
                         if (!st) return 'no traffic'
                         return (
                           <span title="Median wait for the first token of the streamed answers, share of failed requests and requests, last 24 hours">
@@ -343,8 +340,8 @@ export function PresetCard({
           )}
         </div>
 
-        <OutOfServiceList items={preset.out_of_service} />
-        <OutHistory events={preset.history} />
+        <OutOfServiceList items={item.out_of_service} />
+        <OutHistory events={item.history} />
 
         {(ranking?.rejected?.length ?? 0) > 0 && (
           <details className="group">
@@ -368,7 +365,7 @@ export function PresetCard({
       {picking && (
         <ModelPicker
           client={client}
-          preset={preset}
+          item={item}
           selected={models}
           excluded={excluded}
           onClose={() => setPicking(false)}
@@ -381,13 +378,13 @@ export function PresetCard({
       )}
 
       {renaming && (
-        <RenamePresetDialog
+        <RenameNameDialog
           client={client}
-          preset={preset.name}
+          name={item.name}
           onClose={() => setRenaming(false)}
           onDone={async (newName) => {
             setRenaming(false)
-            toast.push('Preset renamed')
+            toast.push('Model name renamed')
             await onChanged()
             return newName
           }}
@@ -400,26 +397,24 @@ export function PresetCard({
 /** ModelPicker is the catalog as a checklist: the family, then the models. */
 function ModelPicker({
   client,
-  preset,
+  item,
   selected,
   excluded,
   onClose,
   onSave,
 }: {
   client: string
-  preset: PresetView
+  item: NameView
   selected: string[]
   excluded: string[]
   onClose: () => void
   onSave: (models: string[], excluded: string[]) => void
 }) {
   const [rows, setRows] = React.useState<CatalogRow[] | null>(null)
-  const [multi, setMulti] = React.useState(false)
   const [mix, setMix] = React.useState<CatalogMix | null>(null)
   const [draft, setDraft] = React.useState<string[]>(selected)
   const [out, setOut] = React.useState<string[]>(excluded)
-  // A model xellter adds on its own is ticked until the owner unticks it (ADR 0035).
-  const auto = React.useMemo(() => new Set([...preset.free_models, ...preset.auto_models, ...excluded]), [preset.free_models, preset.auto_models, excluded])
+  const auto = React.useMemo(() => new Set([...item.free_models, ...item.auto_models, ...excluded]), [item.free_models, item.auto_models, excluded])
   const isOn = (id: string) => draft.includes(id) || (auto.has(id) && !out.includes(id))
   const setMany = (ids: string[], on: boolean) => {
     setDraft((d) => {
@@ -439,16 +434,15 @@ function ModelPicker({
   const toast = useToast()
 
   React.useEffect(() => {
-    api<{ models: CatalogRow[]; providers: { id: string }[]; mix?: CatalogMix }>(
-      `catalog/models?client=${encodeURIComponent(client)}&category=${encodeURIComponent(preset.category)}`,
+    api<{ models: CatalogRow[]; mix?: CatalogMix }>(
+      `catalog/models?client=${encodeURIComponent(client)}&category=${encodeURIComponent(item.category)}`,
     )
       .then((r) => {
         setRows(r.models)
-        setMulti((r.providers?.length ?? 0) > 1)
         setMix(r.mix?.known ? r.mix : null)
       })
       .catch((e) => toast.push(e.message, 'bad'))
-  }, [client, preset.category, toast])
+  }, [client, item.category, toast])
 
   const families = React.useMemo(() => {
     const map = new Map<string, CatalogRow[]>()
@@ -474,7 +468,7 @@ function ModelPicker({
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent wide>
         <DialogHeader>
-          <DialogTitle>Choose the models of “{preset.name}”</DialogTitle>
+          <DialogTitle>Choose the models of “{item.name}”</DialogTitle>
           <DialogDescription>
             Free and discounted models of this category are ticked for you. Untick one you do not want and it stays
             out, even after the catalog syncs.
@@ -498,11 +492,11 @@ function ModelPicker({
           </div>
 
           {rows && families.length > 0 && (
-            <div className="flex items-center gap-2">
-              <Button variant="ghost" onClick={() => setMany(visible.filter((m) => m.callable).map((m) => m.id), true)}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setMany(visible.filter((m) => m.callable).map((m) => m.id), true)}>
                 Select all
               </Button>
-              <Button variant="ghost" onClick={() => setMany(visible.map((m) => m.id), false)}>
+              <Button variant="ghost" size="sm" onClick={() => setMany(visible.map((m) => m.id), false)}>
                 Unselect all
               </Button>
               <span className="text-xs text-text-muted">{filtering ? 'Applies to the models shown' : 'Applies to every model'}</span>
@@ -585,12 +579,16 @@ function ModelPicker({
                                   <span className="mono min-w-0 flex-1 truncate">{m.id}</span>
                                   <span className="tabular shrink-0 text-text-muted">{ctx(m.context)}</span>
                                 </div>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {m.callable && <BillingBadge billing={m.billing} />}
-                                  {m.promo_off > 0 && <Badge tone="warning">promo −{Math.round(m.promo_off)}%</Badge>}
-                                  {!m.callable && <Badge tone="danger">no key may call it</Badge>}
-                                  {multi && m.provider !== 'local' && <Badge tone="outline">{m.provider}</Badge>}
-                                  <EffortBadge m={m} />
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {m.callable && <BillingBadge billing={m.billing} />}
+                                    {m.promo_off > 0 && <Badge tone="warning">promo −{Math.round(m.promo_off)}%</Badge>}
+                                    {!m.callable && <Badge tone="danger">no key may call it</Badge>}
+                                    {m.provider && (
+                                      <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                                        {m.provider}
+                                      </span>
+                                    )}
+                                    <EffortBadge m={m} />
                                   <span className="tabular ml-auto text-text-muted">
                                     {priceLine(m)}
                                     {m.mix_cost_known && (
@@ -626,19 +624,19 @@ function ModelPicker({
   )
 }
 
-/** RenamePresetDialog renames the model name the app asks for. */
-function RenamePresetDialog({
+/** RenameNameDialog renames the model name the app asks for. */
+function RenameNameDialog({
   client,
-  preset,
+  name: currentName,
   onClose,
   onDone,
 }: {
   client: string
-  preset: string
+  name: string
   onClose: () => void
   onDone: (newName: string) => void
 }) {
-  const [name, setName] = React.useState(preset)
+  const [name, setName] = React.useState(currentName)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
 
@@ -646,14 +644,14 @@ function RenamePresetDialog({
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Rename “{preset}”</DialogTitle>
+          <DialogTitle>Rename “{currentName}”</DialogTitle>
           <DialogDescription>
             The name is the model your app asks for. Renaming it means the app must ask for the new name.
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-4">
-          <Field label="New name" htmlFor="rename-preset">
-            <Input id="rename-preset" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          <Field label="New name" htmlFor="rename-model-name">
+            <Input id="rename-model-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
           </Field>
           {error && <p className="text-sm text-danger-text">{error}</p>}
         </DialogBody>
@@ -663,14 +661,14 @@ function RenamePresetDialog({
           </Button>
           <Button
             variant="primary"
-            disabled={busy || !name.trim() || name === preset}
+            disabled={busy || !name.trim() || name === currentName}
             onClick={async () => {
               setBusy(true)
               setError('')
               try {
-                await api('presets', {
+                await api('names', {
                   method: 'POST',
-                  body: { client, action: 'rename', preset, new_name: name.trim() },
+                  body: { client, action: 'rename', name: currentName, new_name: name.trim() },
                 })
                 onDone(name.trim())
               } catch (e) {

@@ -105,18 +105,18 @@ type Rejected struct {
 	Why   string `json:"why"`
 }
 
-// Ranking is the result for one preset.
+// Ranking is the result for one model name.
 type Ranking struct {
-	Client       string      `json:"client"`
-	Preset       string      `json:"preset"`
-	Category     string      `json:"category"`
-	Optimization string      `json:"optimization"`
-	Purpose      string      `json:"purpose"`
-	Candidates   []Candidate `json:"candidates"` // at most Routing.TopModels, best first
-	Rejected     []Rejected  `json:"rejected"`
-	Unranked     []string    `json:"unranked"` // in the pool, no quality evidence anywhere
-	Reserve      []Candidate `json:"reserve"`  // ordered pool members outside the list, promoted when one is evicted
-	Computed     time.Time   `json:"computed"`
+	Client     string      `json:"client"`
+	Name       string      `json:"name"`
+	Category   string      `json:"category"`
+	Preset     string      `json:"preset"`
+	Purpose    string      `json:"purpose"`
+	Candidates []Candidate `json:"candidates"` // at most Routing.TopModels, best first
+	Rejected   []Rejected  `json:"rejected"`
+	Unranked   []string    `json:"unranked"` // in the pool, no quality evidence anywhere
+	Reserve    []Candidate `json:"reserve"`  // ordered pool members outside the list, promoted when one is evicted
+	Computed   time.Time   `json:"computed"`
 }
 
 // Key is the map key of a client's preset ranking.
@@ -125,7 +125,7 @@ func Key(client, preset string) string { return client + "/" + preset }
 // AutoPool is the set of models xellter adds to a preset on its own: every
 // free model of the category and every model whose promo is running right now
 // (ADR 0022). They are in the pool whether the owner ticked them or not, and
-// they leave it again on their own: a promo that ends, or a model that kenari
+// they leave it again on their own: a promo that ends, or a model that its provider
 // drops from its catalog, is out of every pool at the next ranking.
 //
 // Only models the client's own keys may call are added, and only ones that are
@@ -163,7 +163,7 @@ func AutoPool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, c
 // EffectivePool is the pool a preset really routes over: the models the owner
 // ticked, plus the free and promo models of the category (ADR 0022). The
 // owner's models come first and keep their order; the added ones follow.
-func EffectivePool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, cl *config.Client, sh config.Preset, now time.Time) []string {
+func EffectivePool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, cl *config.Client, sh config.ModelName, now time.Time) []string {
 	out := make([]string, 0, len(sh.Models))
 	seen := map[string]bool{}
 	for _, id := range sh.Models {
@@ -186,7 +186,7 @@ func EffectivePool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Po
 
 // AutoPoolFor is AutoPool without the models the owner unticked in this preset
 // (Preset.Excluded, ADR 0035).
-func AutoPoolFor(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, cl *config.Client, sh config.Preset, now time.Time) []string {
+func AutoPoolFor(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, cl *config.Client, sh config.ModelName, now time.Time) []string {
 	if !sh.IsAutoAdd() {
 		return []string{}
 	}
@@ -217,7 +217,7 @@ func plansOf(pool *upstream.Pool, cl *config.Client, now time.Time) map[string]b
 
 // callableBy reports whether any key of the client may call the model.
 func callableBy(pool *upstream.Pool, cl *config.Client, m *catalog.Model) bool {
-	if m.IsLocal() { // needs no kenari key (ADR 0033)
+	if m.IsLocal() { // needs no provider key (ADR 0033)
 		return true
 	}
 	for _, k := range pool.ClientKeys(cl.Name) {
@@ -236,7 +236,7 @@ func All(in Inputs) map[string]*Ranking {
 		if !cl.Enabled {
 			continue
 		}
-		for name, sh := range cl.Presets {
+		for name, sh := range cl.Names {
 			out[Key(cl.Name, name)] = One(in, cl, name, sh)
 		}
 	}
@@ -391,11 +391,11 @@ type scored struct {
 	waitKnown bool
 }
 
-// One ranks a single preset.
-func One(in Inputs, cl *config.Client, name string, sh config.Preset) *Ranking {
+// One ranks a single model name.
+func One(in Inputs, cl *config.Client, name string, sh config.ModelName) *Ranking {
 	r := &Ranking{
-		Client: cl.Name, Preset: name, Category: sh.Category,
-		Optimization: sh.Optimization, Purpose: cl.Purpose, Computed: in.Now,
+		Client: cl.Name, Name: name, Category: sh.Category,
+		Preset: sh.Preset, Purpose: cl.Purpose, Computed: in.Now,
 	}
 	reject := func(id, why string) { r.Rejected = append(r.Rejected, Rejected{id, why}) }
 
@@ -454,7 +454,7 @@ func One(in Inputs, cl *config.Client, name string, sh config.Preset) *Ranking {
 		if m.Free {
 			s.cost, s.costOK = 0, true
 		}
-		// A plan-covered model is priced at its promo-effective rate: that is what kenari deducts from the
+		// A plan-covered model is priced at its promo-effective rate: that is what the provider deducts from the
 		// plan balance. It is not zero, because the plan budget is finite.
 		pool = append(pool, s)
 	}
@@ -477,7 +477,7 @@ func One(in Inputs, cl *config.Client, name string, sh config.Preset) *Ranking {
 	}
 
 	top := in.topSize()
-	switch sh.Optimization {
+	switch sh.Preset {
 	case "cheapest":
 		orderCheapest(r, pool, top)
 	case "best_quality":
@@ -513,10 +513,10 @@ func One(in Inputs, cl *config.Client, name string, sh config.Preset) *Ranking {
 			continue
 		}
 		// The reserve keeps the optimization's order, so promotion is "the next best model", not an arbitrary one.
-		s.score = reserveScore(s, sh.Optimization)
+		s.score = reserveScore(s, sh.Preset)
 		r.Reserve = append(r.Reserve, Candidate{Model: s.m.ID, Score: round(s.score), CostUSD: round6(s.cost),
 			ListCostUSD: round6(s.listCost), Billing: s.billing, Bench: round(s.bench), BenchSource: s.source, Flags: s.flags,
-			WaitMS: waitMS(s), Reason: fmt.Sprintf("reserve: outside the top %d (%s)", top, reserveWhy(sh.Optimization))})
+			WaitMS: waitMS(s), Reason: fmt.Sprintf("reserve: outside the top %d (%s)", top, reserveWhy(sh.Preset))})
 	}
 	sort.SliceStable(r.Reserve, func(i, j int) bool {
 		if r.Reserve[i].Score != r.Reserve[j].Score {
@@ -532,7 +532,7 @@ func One(in Inputs, cl *config.Client, name string, sh config.Preset) *Ranking {
 }
 
 // endpointMatches reports whether a catalog model can serve a preset category. systemone models live on the
-// chat endpoint at kenari, so the category maps onto the endpoint it was fetched from.
+// endpoint matches the model name's category.
 func endpointMatches(m *catalog.Model, category string) bool {
 	if category == "systemone" {
 		return m.Endpoint == "systemone"

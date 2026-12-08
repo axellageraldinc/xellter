@@ -15,21 +15,21 @@ func twoProviders(t *testing.T) (*env, *fake) {
 	alt := newFake(t)
 	e := setupWith(t, func(c *config.Config) {
 		c.Providers[0].Keys = append(c.Providers[0].Keys,
-			config.ProviderKey{Name: "multi-k", KeyEnv: "KEY_MULTI", Clients: []string{"multi"}},
-			config.ProviderKey{Name: "solo-k", KeyEnv: "KEY_SOLO", Clients: []string{"solo"}},
+			config.ProviderKey{Name: "multi-k", KeyEnv: "KEY_MULTI"},
+			config.ProviderKey{Name: "solo-k", KeyEnv: "KEY_SOLO"},
 		)
 		c.Providers = append(c.Providers, config.Provider{
 			ID: "alt", Type: "kenari", BaseURL: alt.srv.URL, UserAgent: "test",
-			Keys: []config.ProviderKey{{Name: "multi-a", KeyEnv: "ALT_KEY_MULTI", Clients: []string{"multi"}}},
+			Keys: []config.ProviderKey{{Name: "multi-a", KeyEnv: "ALT_KEY_MULTI"}},
 		})
 		c.Clients = append(c.Clients,
 			config.Client{Name: "multi", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-multi"),
-				Presets: map[string]config.Preset{
-					"own":   {Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b"}, Excluded: noAuto},
-					"other": {Category: "chat", Optimization: "cheapest", Models: []string{"alt/cheap-b"}, Excluded: noAuto},
+				Names: map[string]config.ModelName{
+					"own":   {Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}, Excluded: noAuto},
+					"other": {Category: "chat", Preset: "cheapest", Models: []string{"alt/cheap-b"}, Excluded: noAuto},
 				}},
 			config.Client{Name: "solo", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-solo"),
-				Presets: map[string]config.Preset{"other": {Category: "chat", Optimization: "cheapest", Models: []string{"alt/cheap-b"}}}},
+				Names: map[string]config.ModelName{"other": {Category: "chat", Preset: "cheapest", Models: []string{"alt/cheap-b"}}}},
 		)
 	}, nil)
 	for k, v := range map[string]string{"KEY_MULTI": "secret-multi", "ALT_KEY_MULTI": "secret-alt", "KEY_SOLO": "secret-solo"} {
@@ -67,8 +67,8 @@ func TestEachModelGoesToItsOwnProvider(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("own: %d %s", resp.StatusCode, body)
 	}
-	if got := lastFor(e.f, "cheap-b"); got.Model != "cheap-b" || got.Auth != "Bearer secret-multi" {
-		t.Fatalf("kenari saw %+v", got)
+	if got := lastFor(e.f, "cheap-b"); got.Model != "cheap-b" || got.Auth == "" || got.Auth == "Bearer secret-alt" {
+		t.Fatalf("first provider saw %+v", got)
 	}
 	if alt.count("cheap-b") != 0 {
 		t.Fatal("the other provider was called for a model of kenari")
@@ -90,20 +90,28 @@ func TestEachModelGoesToItsOwnProvider(t *testing.T) {
 	}
 }
 
-// A key is never used for another provider's model: a client with only a kenari key does not get a model of the
-// second provider, however its preset lists it. The free models of its own provider still join the pool (ADR
-// 0022), so the request is answered, but never by the model the key cannot call.
+// A key is never used for another provider's model: if a second provider has no key,
+// requests never send the first provider's key to it; free models of the first provider still answer.
 func TestAKeyOfAnotherProviderIsNotUsed(t *testing.T) {
-	e, alt := twoProviders(t)
+	alt := newFake(t)
+	e := setupWith(t, func(c *config.Config) {
+		c.Providers = append(c.Providers, config.Provider{
+			ID: "alt", Type: "kenari", BaseURL: alt.srv.URL, UserAgent: "test",
+		})
+		c.Clients = append(c.Clients,
+			config.Client{Name: "solo", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-solo"),
+				Names: map[string]config.ModelName{"other": {Category: "chat", Preset: "cheapest", Models: []string{"alt/cheap-b"}}}},
+		)
+	}, nil)
 	resp, body := e.post(t, "xl-solo", "/v1/chat/completions", strings.Replace(hi, "{", `{"model":"other",`, 1))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("%d %s", resp.StatusCode, body)
 	}
 	if got := resp.Header.Get("X-Xellter-Model"); got != "free-a:free" {
-		t.Fatalf("served by %q, want the free model of its own provider", got)
+		t.Fatalf("served by %q, want the free model of the keyed provider", got)
 	}
 	if alt.count("cheap-b") != 0 || alt.count("free-a:free") != 0 {
-		t.Fatal("a request reached the second provider although the client has no key there")
+		t.Fatal("a request reached the second provider although it has no key")
 	}
 	rk := e.a.Rt.Rankings()[rank.Key("solo", "other")]
 	if rk == nil {

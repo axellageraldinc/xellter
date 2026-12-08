@@ -50,13 +50,13 @@ func newTestApp(t *testing.T) *app.App {
 	c.Server.AuthRecord = filepath.Join(c.Server.DataDir, "auth-record.json")
 	c.Providers = []config.Provider{{
 		ID: "kenari", Type: "kenari", BaseURL: "https://kenari.id", BareIDs: true,
-		Keys: []config.ProviderKey{{Name: "main", KeyEnv: "KENARI_KEY_BABU", Clients: []string{"babu"}}},
+		Keys: []config.ProviderKey{{Name: "main", KeyEnv: "KENARI_KEY_BABU"}},
 	}}
 	c.Clients = []config.Client{{
 		Name: "babu", Enabled: true, Purpose: "general",
-		Presets: map[string]config.Preset{
-			"text":  {Category: "chat", Optimization: "balanced", Models: []string{"cheap-b"}},
-			"image": config.DefaultPreset("images"),
+		Names: map[string]config.ModelName{
+			"text":  {Category: "chat", Preset: "balanced", Models: []string{"cheap-b"}},
+			"image": config.DefaultModelName("images"),
 		},
 	}}
 	path := filepath.Join(dir, "xellter.yaml")
@@ -214,52 +214,52 @@ func TestConfigPutValidatesAPreset(t *testing.T) {
 	c := sessionCookie(t, a)
 
 	cur := cloneCfg(t, a.Cfg())
-	cur.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "nonsense", Models: []string{"a"}}
+	cur.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "nonsense", Models: []string{"a"}}
 	rec := do(t, h, c, http.MethodPut, "/api/config", map[string]any{"config": cur})
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("bad optimization: %d %s", rec.Code, rec.Body)
 	}
-	if a.Cfg().Clients[0].Presets["text"].Optimization == "nonsense" {
+	if a.Cfg().Clients[0].Names["text"].Preset == "nonsense" {
 		t.Fatal("an invalid config was applied")
 	}
 	// A preset of the owner's own name is accepted, as long as it states its category
 	// and replaces the preset of that category the client already holds.
 	cur = cloneCfg(t, a.Cfg())
-	cur.Clients[0].Presets["my-fast-text"] = cur.Clients[0].Presets["text"]
-	delete(cur.Clients[0].Presets, "text")
+	cur.Clients[0].Names["my-fast-text"] = cur.Clients[0].Names["text"]
+	delete(cur.Clients[0].Names, "text")
 	rec = do(t, h, c, http.MethodPut, "/api/config", map[string]any{"config": cur})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("custom preset name: %d %s", rec.Code, rec.Body)
 	}
-	if _, ok := a.Cfg().Clients[0].Presets["my-fast-text"]; !ok {
+	if _, ok := a.Cfg().Clients[0].Names["my-fast-text"]; !ok {
 		t.Fatal("the preset of the owner's own name was not applied")
 	}
 	// a preset without a category is refused
 	cur = cloneCfg(t, a.Cfg())
-	cur.Clients[0].Presets["budget"] = config.Preset{Optimization: "balanced"}
+	cur.Clients[0].Names["budget"] = config.ModelName{Preset: "balanced"}
 	rec = do(t, h, c, http.MethodPut, "/api/config", map[string]any{"config": cur})
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "no category") {
 		t.Fatalf("preset without a category: %d %s", rec.Code, rec.Body)
 	}
 	// the preset of the owner's own name is renamed back, and the edit that follows applies
 	cur = cloneCfg(t, a.Cfg())
-	p := cur.Clients[0].Presets["my-fast-text"]
-	p.Optimization = "balanced"
-	cur.Clients[0].Presets["text"] = p
-	delete(cur.Clients[0].Presets, "my-fast-text")
+	p := cur.Clients[0].Names["my-fast-text"]
+	p.Preset = "balanced"
+	cur.Clients[0].Names["text"] = p
+	delete(cur.Clients[0].Names, "my-fast-text")
 	rec = do(t, h, c, http.MethodPut, "/api/config", map[string]any{"config": cur})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rename back: %d %s", rec.Code, rec.Body)
 	}
 	// a valid edit applies and is reversible
 	cur = cloneCfg(t, a.Cfg())
-	p = cur.Clients[0].Presets["text"]
-	p.Optimization, p.Models = "cheapest", []string{"cheap-b", "pro-c"}
-	cur.Clients[0].Presets["text"] = p
+	p = cur.Clients[0].Names["text"]
+	p.Preset, p.Models = "cheapest", []string{"cheap-b", "pro-c"}
+	cur.Clients[0].Names["text"] = p
 	if rec := do(t, h, c, http.MethodPut, "/api/config", map[string]any{"config": cur}); rec.Code != http.StatusOK {
 		t.Fatalf("valid config rejected: %d %s", rec.Code, rec.Body)
 	}
-	if got := a.Cfg().Clients[0].Presets["text"]; got.Optimization != "cheapest" || len(got.Models) != 2 {
+	if got := a.Cfg().Clients[0].Names["text"]; got.Preset != "cheapest" || len(got.Models) != 2 {
 		t.Fatalf("edit not applied: %+v", got)
 	}
 	// and rollback restores the previous version
@@ -272,7 +272,7 @@ func TestConfigPutValidatesAPreset(t *testing.T) {
 	if rec := do(t, h, c, http.MethodPost, "/api/rollback", map[string]string{"id": list.History[0]}); rec.Code != http.StatusOK {
 		t.Fatalf("rollback: %d %s", rec.Code, rec.Body)
 	}
-	if got := a.Cfg().Clients[0].Presets["text"].Optimization; got != "balanced" {
+	if got := a.Cfg().Clients[0].Names["text"].Preset; got != "balanced" {
 		t.Fatalf("rollback did not restore the previous optimization: %s", got)
 	}
 }
@@ -294,11 +294,11 @@ func TestOverviewAndRankingNeedASession(t *testing.T) {
 		Clients []struct {
 			Name    string
 			Purpose string
-			Presets []struct {
-				Name         string
-				Category     string
-				Optimization string
-				Models       int
+			Names   []struct {
+				Name     string
+				Category string
+				Preset   string
+				Models   int
 			}
 		}
 	}
@@ -308,8 +308,8 @@ func TestOverviewAndRankingNeedASession(t *testing.T) {
 	if ov.Status == "" || len(ov.Clients) != 1 || ov.Clients[0].Purpose != "general" {
 		t.Fatalf("overview: %s", rec.Body)
 	}
-	if len(ov.Clients[0].Presets) != 2 || ov.Clients[0].Presets[0].Name != "text" || ov.Clients[0].Presets[0].Optimization != "balanced" {
-		t.Fatalf("preset rows: %+v", ov.Clients[0].Presets)
+	if len(ov.Clients[0].Names) != 2 || ov.Clients[0].Names[0].Name != "text" || ov.Clients[0].Names[0].Preset != "balanced" {
+		t.Fatalf("preset rows: %+v", ov.Clients[0].Names)
 	}
 	// the ranking endpoint answers in the new shape
 	rec = do(t, h, c, http.MethodGet, "/api/ranking?client=babu&preset=text", nil)
@@ -366,17 +366,12 @@ func TestClientDetailShowsTheRankingPerPreset(t *testing.T) {
 			Name    string
 			Purpose string
 		}
-		Keys []struct {
-			Name   string
-			State  string
-			Probed bool
-		}
-		Presets []struct {
-			Name         string
-			Category     string
-			Optimization string
-			Models       []string
-			Ranking      *struct {
+		Names []struct {
+			Name     string
+			Category string
+			Preset   string
+			Models   []string
+			Ranking  *struct {
 				Candidates []struct {
 					Model   string
 					Score   float64
@@ -387,7 +382,7 @@ func TestClientDetailShowsTheRankingPerPreset(t *testing.T) {
 			}
 			Evictions map[string]time.Time
 		}
-		Optimizations []struct{ Value, Label string }
+		Presets []struct{ Value, Label string }
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
 		t.Fatal(err)
@@ -395,21 +390,18 @@ func TestClientDetailShowsTheRankingPerPreset(t *testing.T) {
 	if d.Client.Name != "babu" || d.Client.Purpose != "general" {
 		t.Fatalf("client: %+v", d.Client)
 	}
-	if len(d.Keys) != 1 || d.Keys[0].Name != "main" || d.Keys[0].State != "unchecked" {
-		t.Fatalf("keys: %+v", d.Keys)
+	if len(d.Names) != 2 || d.Names[0].Name != "text" || d.Names[0].Category != "chat" {
+		t.Fatalf("presets: %+v", d.Names)
 	}
-	if len(d.Presets) != 2 || d.Presets[0].Name != "text" || d.Presets[0].Category != "chat" {
-		t.Fatalf("presets: %+v", d.Presets)
-	}
-	rk := d.Presets[0].Ranking
+	rk := d.Names[0].Ranking
 	if rk == nil || len(rk.Candidates) != 1 || rk.Candidates[0].Model != "cheap-b" || rk.Candidates[0].Billing != "balance" {
 		t.Fatalf("the text preset must rank its pool: %+v", rk)
 	}
 	if rk.Candidates[0].Reason == "" {
 		t.Fatal("a candidate must explain itself")
 	}
-	if len(d.Optimizations) != 4 {
-		t.Fatalf("the four optimizations: %+v", d.Optimizations)
+	if len(d.Presets) != 4 {
+		t.Fatalf("the four optimizations: %+v", d.Presets)
 	}
 	if rec := do(t, h, c, http.MethodGet, "/api/client?name=nobody", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown client: %d", rec.Code)
@@ -520,8 +512,8 @@ func TestPresetSaveAndDelete(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save preset: %d %s", rec.Code, rec.Body)
 	}
-	p := a.Cfg().Clients[0].Presets["text"]
-	if p.Optimization != "cheapest" || len(p.Models) != 2 || p.Models[0] != "cheap-b" || p.Models[1] != "pro-c" {
+	p := a.Cfg().Clients[0].Names["text"]
+	if p.Preset != "cheapest" || len(p.Models) != 2 || p.Models[0] != "cheap-b" || p.Models[1] != "pro-c" {
 		t.Fatalf("the pool was not saved (duplicates and blanks dropped): %+v", p)
 	}
 	rk := a.Rt.Rankings()["babu/text"]
@@ -538,7 +530,7 @@ func TestPresetSaveAndDelete(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("a preset of the owner's own name: %d %s", rec.Code, rec.Body)
 	}
-	if _, ok := a.Cfg().Clients[0].Presets["my-fast-text"]; !ok {
+	if _, ok := a.Cfg().Clients[0].Names["my-fast-text"]; !ok {
 		t.Fatal("the preset was not saved")
 	}
 	// a preset without a category is refused
@@ -551,15 +543,15 @@ func TestPresetSaveAndDelete(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rename preset: %d %s", rec.Code, rec.Body)
 	}
-	renamed, ok := a.Cfg().Clients[0].Presets["my-quick-text"]
+	renamed, ok := a.Cfg().Clients[0].Names["my-quick-text"]
 	if !ok || renamed.Category != "chat" {
-		t.Fatalf("the rename did not keep the preset: %+v", a.Cfg().Clients[0].Presets)
+		t.Fatalf("the rename did not keep the preset: %+v", a.Cfg().Clients[0].Names)
 	}
 	// delete removes the card
 	if rec := do(t, h, c, http.MethodPost, "/api/presets", map[string]any{"client": "babu", "action": "delete", "preset": "image"}); rec.Code != http.StatusOK {
 		t.Fatalf("delete preset: %d %s", rec.Code, rec.Body)
 	}
-	if _, ok := a.Cfg().Clients[0].Presets["image"]; ok {
+	if _, ok := a.Cfg().Clients[0].Names["image"]; ok {
 		t.Fatal("the preset was not deleted")
 	}
 	if rec := do(t, h, c, http.MethodPost, "/api/presets", map[string]any{"client": "babu", "action": "delete", "preset": "image"}); rec.Code != http.StatusNotFound {
@@ -580,18 +572,18 @@ func TestPresetStickyIsSavedAndRead(t *testing.T) {
 		t.Fatalf("client detail: %d %s", rec.Code, rec.Body)
 	}
 	var view struct {
-		Presets []struct {
+		Names []struct {
 			Name   string `json:"name"`
 			Sticky bool   `json:"sticky"`
-		} `json:"presets"`
+		} `json:"names"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
 	}
-	if len(view.Presets) != 2 {
-		t.Fatalf("the client must have two presets: %+v", view.Presets)
+	if len(view.Names) != 2 {
+		t.Fatalf("the client must have two presets: %+v", view.Names)
 	}
-	for _, p := range view.Presets {
+	for _, p := range view.Names {
 		if !p.Sticky {
 			t.Fatalf("preset %q must stick until the owner says otherwise", p.Name)
 		}
@@ -605,7 +597,7 @@ func TestPresetStickyIsSavedAndRead(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save preset: %d %s", rec.Code, rec.Body)
 	}
-	p := a.Cfg().Clients[0].Presets["text"]
+	p := a.Cfg().Clients[0].Names["text"]
 	if p.IsSticky() {
 		t.Fatalf("the preset must not stick any more: %+v", p)
 	}
@@ -623,10 +615,10 @@ func TestPresetStickyIsSavedAndRead(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save preset: %d %s", rec.Code, rec.Body)
 	}
-	if a.Cfg().Clients[0].Presets["text"].IsSticky() {
+	if a.Cfg().Clients[0].Names["text"].IsSticky() {
 		t.Fatal("a save that says nothing about the toggle must keep it off")
 	}
-	if a.Cfg().Clients[0].Presets["text"].Optimization != "cheapest" {
+	if a.Cfg().Clients[0].Names["text"].Preset != "cheapest" {
 		t.Fatal("the optimization was not saved")
 	}
 }
@@ -1039,7 +1031,7 @@ func TestSeveralPresetsOfOneCategory(t *testing.T) {
 	if rec := save("pics-b", "images"); rec.Code != http.StatusOK {
 		t.Fatalf("second image preset: %d %s", rec.Code, rec.Body)
 	}
-	presets := a.Cfg().Clients[0].Presets
+	presets := a.Cfg().Clients[0].Names
 	for _, n := range []string{"quick-chat", "deep-chat", "third-chat", "pics-a", "pics-b"} {
 		if _, ok := presets[n]; !ok {
 			t.Fatalf("%s was not kept: %v", n, presets)
@@ -1058,7 +1050,7 @@ func TestSeveralPresetsOfOneCategory(t *testing.T) {
 	if rec := save("quick-chat", "images"); rec.Code != http.StatusConflict {
 		t.Fatalf("a name reused for another category: %d %s", rec.Code, rec.Body)
 	}
-	if a.Cfg().Clients[0].Presets["quick-chat"].Category != "chat" {
+	if a.Cfg().Clients[0].Names["quick-chat"].Category != "chat" {
 		t.Fatal("the preset changed category")
 	}
 	if rec := save("quick-chat", "chat", "cheap-b", "pro-c"); rec.Code != http.StatusOK {

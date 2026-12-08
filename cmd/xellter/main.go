@@ -126,14 +126,14 @@ func check(args []string) error {
 	if err != nil {
 		return err
 	}
-	keys, presets := 0, 0
+	keys, namesCount := 0, 0
 	for _, p := range c.Providers {
 		keys += len(p.Keys)
 	}
 	for _, cl := range c.Clients {
-		presets += len(cl.Presets)
+		namesCount += len(cl.Names)
 	}
-	fmt.Printf("ok: %d providers, %d clients, %d provider keys, %d presets\n", len(c.Providers), len(c.Clients), keys, presets)
+	fmt.Printf("ok: %d providers, %d clients, %d provider keys, %d names\n", len(c.Providers), len(c.Clients), keys, namesCount)
 	return nil
 }
 
@@ -141,7 +141,7 @@ func explain(args []string) error {
 	fs := flag.NewFlagSet("explain", flag.ExitOnError)
 	path := cfgPath(fs)
 	onlyClient := fs.String("client", "", "only this client")
-	only := fs.String("preset", "", "only this preset")
+	only := fs.String("name", "", "only this model name")
 	_ = fs.Parse(args)
 	abs, _ := filepath.Abs(*path)
 	a, err := app.New(abs, nil)
@@ -163,18 +163,18 @@ func explain(args []string) error {
 	a.ProbeKeys(ctx)
 	names := make([]string, 0)
 	for n, r := range a.Rt.Rankings() {
-		if (*only == "" || *only == r.Preset) && (*onlyClient == "" || *onlyClient == r.Client) {
+		if (*only == "" || *only == r.Name) && (*onlyClient == "" || *onlyClient == r.Client) {
 			names = append(names, n)
 		}
 	}
 	sort.Strings(names)
 	for _, n := range names {
 		r := a.Rt.Rankings()[n]
-		// The pool is everything the preset may route over: the list, the reserve
+		// The pool is everything the model name may route over: the list, the reserve
 		// behind it, and the models that were left out with a reason.
 		pool := len(r.Candidates) + len(r.Reserve) + len(r.Rejected)
 		fmt.Printf("\n== %s / %s (%s, %s, purpose %s)  models in the pool: %d  routed against: %d\n",
-			r.Client, r.Preset, r.Category, r.Optimization, r.Purpose, pool, len(r.Candidates))
+			r.Client, r.Name, r.Category, r.Preset, r.Purpose, pool, len(r.Candidates))
 		for i, c := range r.Candidates {
 			fmt.Printf("%2d. %-34s %-8s $%-9.4f quality %.2f (%s)  %s\n", i+1, c.Model, c.Billing, c.CostUSD, c.Bench, c.BenchSource, c.Reason)
 		}
@@ -323,7 +323,7 @@ func clientCmd(args []string) error {
 		return err
 	}
 	key := "xl-" + auth.RandomHex(24)
-	c.Clients = append(c.Clients, config.Client{Name: *name, Enabled: true, Purpose: *purpose, KeyHash: proxy.HashKey(key), KeyHint: "…" + key[len(key)-4:], Presets: map[string]config.Preset{}})
+	c.Clients = append(c.Clients, config.Client{Name: *name, Enabled: true, Purpose: *purpose, KeyHash: proxy.HashKey(key), KeyHint: "…" + key[len(key)-4:], Names: map[string]config.ModelName{}})
 	if err := saveConfig(*path, c); err != nil {
 		return err
 	}
@@ -340,12 +340,11 @@ func clientCmd(args []string) error {
 
 func keyCmd(args []string) error {
 	if len(args) == 0 || args[0] != "add" {
-		return errors.New("usage: xellter key add -provider P -name K [-client C]  (key on stdin)")
+		return errors.New("usage: xellter key add -provider P -name K  (key on stdin)")
 	}
 	fs := flag.NewFlagSet("key add", flag.ExitOnError)
 	path := cfgPath(fs)
 	provID := fs.String("provider", "", "provider id")
-	client := fs.String("client", "", "optional client name to scope this key to")
 	name := fs.String("name", "", "key name")
 	_ = fs.Parse(args[1:])
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
@@ -370,11 +369,7 @@ func keyCmd(args []string) error {
 		}
 		rep := strings.NewReplacer("-", "_", ".", "_")
 		env := strings.ToUpper(rep.Replace(pid)) + "_KEY_" + strings.ToUpper(rep.Replace(*name))
-		pk := config.ProviderKey{Name: *name, KeyEnv: env}
-		if *client != "" {
-			pk.Clients = []string{*client}
-		}
-		c.Providers[i].Keys = append(c.Providers[i].Keys, pk)
+		c.Providers[i].Keys = append(c.Providers[i].Keys, config.ProviderKey{Name: *name, KeyEnv: env})
 		if err := config.SetSecret(c.Server.SecretsFile, env, value); err != nil {
 			return err
 		}

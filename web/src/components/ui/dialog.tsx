@@ -19,7 +19,7 @@ export function DialogContent({
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[var(--color-overlay)] data-[state=open]:animate-in data-[state=open]:fade-in-0" />
       <DialogPrimitive.Content
         className={cn(
-          'fixed left-1/2 top-1/2 z-50 max-h-[88vh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
+          'fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[calc(100vw-1.5rem)] -translate-x-1/2 -translate-y-1/2 sm:w-[calc(100vw-2rem)]',
           'overflow-hidden rounded-xl border border-border bg-surface shadow-xl',
           'flex flex-col',
           wide ? 'max-w-[var(--dialog-max-width-wide)]' : 'max-w-[var(--dialog-max-width)]',
@@ -40,7 +40,7 @@ export function DialogContent({
 }
 
 export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('border-b border-border px-6 py-4 pr-12', className)} {...props} />
+  return <div className={cn('border-b border-border px-4 py-4 pr-12 sm:px-6', className)} {...props} />
 }
 
 export function DialogTitle({ className, ...props }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {
@@ -55,13 +55,13 @@ export function DialogDescription({
 }
 
 export function DialogBody({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('scroll-thin flex-1 overflow-y-auto px-6 py-4', className)} {...props} />
+  return <div className={cn('scroll-thin flex-1 overflow-y-auto px-4 py-4 sm:px-6', className)} {...props} />
 }
 
 export function DialogFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn('flex items-center justify-end gap-2 border-t border-border px-6 py-4', className)}
+      className={cn('flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3.5 sm:px-6 sm:py-4', className)}
       {...props}
     />
   )

@@ -16,7 +16,7 @@ import (
 )
 
 func twoEqualModels(c *config.Config) {
-	c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b", "pro-c"}}
+	c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b", "pro-c"}}
 }
 
 func TestRoundRobinRotatesAndSessionsStick(t *testing.T) {
@@ -48,7 +48,7 @@ func TestRoundRobinRotatesAndSessionsStick(t *testing.T) {
 // next turn, while a sticky one holds its model.
 func TestTheStickyToggleIsPerPreset(t *testing.T) {
 	roaming := func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b", "pro-c"}, Sticky: new(false)}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b", "pro-c"}, Sticky: new(false)}
 	}
 	e := setup(t, roaming)
 	seen := map[string]bool{}
@@ -131,7 +131,7 @@ func TestProbeLearnsAllowListWithoutBilling(t *testing.T) {
 // not spend it on its own curiosity. The search endpoint uses it, and only it.
 func TestSearchKeyIsNeverProbedAndNeverServesAModel(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "X", KeyEnv: "KEY_X", Capability: "search", Clients: []string{"babu"}})
+		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "X", KeyEnv: "KEY_X", Capability: "search"})
 	})
 	// The secret exists, so the key is in the pool.
 	e.a.Pool.Reload(e.a.Cfg(), map[string]string{
@@ -203,7 +203,7 @@ func TestUnknownEndpointDoesNotReachTheModel(t *testing.T) {
 // not charged, so it must not appear.
 func TestSearchShowsInUsageOnlyWhenItSucceeds(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "X", KeyEnv: "KEY_X", Capability: "search", Clients: []string{"babu"}})
+		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "X", KeyEnv: "KEY_X", Capability: "search"})
 	})
 	e.a.Pool.Reload(e.a.Cfg(), map[string]string{
 		"KEY_PLAN": "secret-plan", "KEY_TOPUP": "secret-topup", "KEY_LOCKED": "secret-locked",
@@ -274,7 +274,7 @@ func TestFreeQuotaErrorsAreAccountWide(t *testing.T) {
 // exactly what the owner configured (ADR 0019).
 func TestProbingDoesNotGeneratePresets(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "limited", KeyEnv: "KEY_GEN", Clients: []string{"gen"}})
+		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "limited", KeyEnv: "KEY_GEN"})
 		c.Clients = append(c.Clients, config.Client{Name: "gen", Enabled: true, KeyHash: proxy.HashKey("xl-gen")})
 	})
 	if err := config.SetSecret(e.a.Cfg().Server.SecretsFile, "KEY_GEN", "secret-gen"); err != nil {
@@ -289,8 +289,8 @@ func TestProbingDoesNotGeneratePresets(t *testing.T) {
 	}
 	e.a.ProbeKeys(context.Background())
 	for _, c := range e.a.Cfg().Clients {
-		if c.Name == "gen" && len(c.Presets) != 0 {
-			t.Fatalf("no preset may be created automatically: %v", c.Presets)
+		if c.Name == "gen" && len(c.Names) != 0 {
+			t.Fatalf("no preset may be created automatically: %v", c.Names)
 		}
 	}
 	if got := e.a.Pool.Get("kenari/limited"); got == nil {
@@ -301,22 +301,15 @@ func TestProbingDoesNotGeneratePresets(t *testing.T) {
 }
 
 func TestClientsNeverSeeEachOthersModels(t *testing.T) {
+	noAuto := false
 	e := setup(t, func(c *config.Config) {
-		pool := []string{"cheap-b", "pro-c", "promo-d"}
-		for _, n := range []string{"one", "two"} {
-			c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: n + "-k", KeyEnv: "KEY_" + strings.ToUpper(n), Clients: []string{n}})
-			c.Clients = append(c.Clients, config.Client{Name: n, Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-" + n),
-				Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: pool}}})
-		}
+		c.Clients = append(c.Clients,
+			config.Client{Name: "one", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-one"),
+				Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}, AutoAdd: &noAuto}}},
+			config.Client{Name: "two", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-two"),
+				Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: []string{"pro-c", "promo-d"}, AutoAdd: &noAuto}}},
+		)
 	})
-	for _, n := range []string{"one", "two"} {
-		if err := config.SetSecret(e.a.Cfg().Server.SecretsFile, "KEY_"+strings.ToUpper(n), "secret-"+n); err != nil {
-			t.Fatal(err)
-		}
-	}
-	e.a.Pool.Reload(e.a.Cfg(), e.a.Secrets(), e.a.St)
-	e.a.Pool.Get("kenari/one-k").SetAllowed([]string{"cheap-b"})
-	e.a.Pool.Get("kenari/two-k").SetAllowed([]string{"pro-c", "promo-d"})
 	e.a.Rt.Recompute(time.Now())
 	models := func(client string) []string {
 		rk := e.a.Rt.Rankings()[client+"/text"]
@@ -339,6 +332,9 @@ func TestClientsNeverSeeEachOthersModels(t *testing.T) {
 	r, _ := e.post(t, "xl-one", "/v1/chat/completions", `{"model":"text","messages":[{"role":"user","content":"hi"}]}`)
 	if r.Header.Get("X-Xellter-Model") != "cheap-b" {
 		t.Fatalf("served by %q", r.Header.Get("X-Xellter-Model"))
+	}
+	if r2, _ := e.post(t, "xl-one", "/v1/chat/completions", `{"model":"pro-c","messages":[{"role":"user","content":"hi"}]}`); r2.StatusCode != 403 {
+		t.Fatalf("client one reached client two's model: %d", r2.StatusCode)
 	}
 }
 
@@ -395,7 +391,7 @@ func TestPurposeChangesHowTheTextPresetIsScored(t *testing.T) {
 		for _, name := range []string{"babu", "coded"} {
 			for i := range c.Clients {
 				if c.Clients[i].Name == name {
-					c.Clients[i].Presets["text"] = config.Preset{Category: "chat", Optimization: "best_quality", Models: []string{"cheap-b", "pro-c", "promo-d"}}
+					c.Clients[i].Names["text"] = config.ModelName{Category: "chat", Preset: "best_quality", Models: []string{"cheap-b", "pro-c", "promo-d"}}
 				}
 			}
 		}
@@ -466,7 +462,7 @@ func containsStr(l []string, v string) bool {
 // are not affected (ADR 0043).
 func TestADailyCapStopsThePresetThatSpentIt(t *testing.T) {
 	capped := func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b", "pro-c"}, Excluded: []string{"free-a:free", "promo-d"}, DailyCapUSD: 1e-9}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b", "pro-c"}, Excluded: []string{"free-a:free", "promo-d"}, DailyCapUSD: 1e-9}
 	}
 	e := setup(t, capped)
 	r, _ := e.post(t, e.keyCl, "/v1/chat/completions", fmt.Sprintf(chatBody, "text"))

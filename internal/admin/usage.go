@@ -162,7 +162,7 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 		cl := findClient(cfg, client)
 		known := map[string]bool{}
 		if cl != nil {
-			for name := range cl.Presets {
+			for name := range cl.Names {
 				known[name] = true
 			}
 		}
@@ -276,7 +276,7 @@ func (h *Handler) modelBilling(client, preset string) map[string]string {
 	if cl == nil || snap == nil {
 		return out
 	}
-	sh, ok := cl.Presets[preset]
+	sh, ok := cl.Names[preset]
 	if !ok {
 		return out
 	}
@@ -389,7 +389,7 @@ func (h *Handler) sessionInfo(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"session": u, "pins": map[string]any{}}
 	now := time.Now()
 	pins := map[string]any{}
-	for name := range cl.Presets {
+	for name := range cl.Names {
 		if model, at := h.a.Rt.PinOf(client, name, id); model != "" {
 			pins[name] = map[string]any{"model": model, "pinned_at": at, "live_for_s": int(now.Sub(at).Seconds())}
 		}

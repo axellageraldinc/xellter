@@ -1,7 +1,7 @@
 /** The shapes the panel API returns. They mirror the Go structs in internal/admin. */
 
 export type Purpose = 'general' | 'coding' | 'agentic' | 'vision' | 'bulk'
-export type Optimization = 'cheapest' | 'balanced' | 'best_quality' | 'fastest'
+export type Preset = 'cheapest' | 'balanced' | 'best_quality' | 'fastest'
 export type Category =
   | 'chat'
   | 'images'
@@ -15,7 +15,7 @@ export type Category =
 
 export type Option = { value: string; label: string }
 
-export type CategoryOption = { category: Category; preset: string; label: string; fixed: boolean }
+export type CategoryOption = { category: Category; name: string; label: string; fixed: boolean }
 
 export type KeyRow = {
   name: string
@@ -33,7 +33,15 @@ export type KeyRow = {
   state: string
   capability: string
   provider: string
-  clients?: string[]
+}
+
+export type ProviderUsageRow = {
+  provider: string
+  requests: number
+  errors: number
+  in_tok: number
+  out_tok: number
+  cost_usd: number
 }
 
 export type ProviderOption = {
@@ -43,6 +51,18 @@ export type ProviderOption = {
   models: number
   keys: number
   key_rows?: KeyRow[]
+  account_key_configured?: boolean
+  supports_account_key?: boolean
+  account?: Account
+  usage_24h?: ProviderUsageRow
+  usage_30d?: ProviderUsageRow
+}
+
+export type ProvidersResponse = {
+  providers: ProviderOption[]
+  types: string[]
+  display_currency?: 'USD' | 'IDR'
+  usd_idr?: number
 }
 
 export type Candidate = {
@@ -61,9 +81,9 @@ export type Rejected = { model: string; why: string }
 
 export type Ranking = {
   client: string
-  preset: string
+  name: string
   category: Category
-  optimization: Optimization
+  preset: Preset
   purpose: Purpose
   candidates: Candidate[]
   rejected: Rejected[]
@@ -72,12 +92,12 @@ export type Ranking = {
   computed: string
 }
 
-export type PresetView = {
+export type NameView = {
   name: string
   category: Category
   label: string
-  optimization: Optimization
-  optimization_label: string
+  preset: Preset
+  preset_label: string
   models: string[]
   auto_models: string[]
   free_models: string[]
@@ -121,12 +141,12 @@ export type OutOfService = {
   strikes: number
 }
 
-export type PresetRow = {
+export type NameRow = {
   name: string
   category: Category
   label: string
-  optimization: Optimization
-  optimization_label: string
+  preset: Preset
+  preset_label: string
   pool: number
   serving: number
   top: string
@@ -142,7 +162,7 @@ export type ClientRow = {
   key_hint: string
   note: string
   keys: KeyRow[]
-  presets: PresetRow[]
+  names: NameRow[]
   requests_24h: number
   errors_24h: number
   cost_24h: number
@@ -189,13 +209,13 @@ export type Overview = {
 export type ClientDetail = {
   client: { name: string; enabled: boolean; purpose: Purpose; key_hint: string; note: string }
   row: ClientRow
-  keys: KeyRow[]
-  presets: PresetView[]
+  names: NameView[]
   purposes: Option[]
-  optimizations: Option[]
+  presets: Option[]
   categories: CategoryOption[]
-  providers: ProviderOption[]
   computed_at: string
+  display_currency?: 'USD' | 'IDR'
+  usd_idr?: number
   routing: {
     rank_refresh_minutes: number
     top_models: number

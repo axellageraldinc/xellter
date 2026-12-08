@@ -35,7 +35,7 @@ func setup(ids ...string) (*Router, *config.Client) {
 	cfg.Providers = []config.Provider{{ID: "p", Type: "openai", BaseURL: "https://api.openai.com", Keys: []config.ProviderKey{{Name: "k", KeyEnv: "K"}}}}
 	cfg.Clients = []config.Client{{
 		Name: "c", Enabled: true, Purpose: "general",
-		Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: ids}},
+		Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: ids}},
 	}}
 	pool := upstream.NewPool()
 	pool.Reload(cfg, map[string]string{"K": "s"}, nil)
@@ -122,7 +122,7 @@ func TestTwoSessionsDoNotShareAModel(t *testing.T) {
 // through the pool instead of holding one model.
 func TestANonStickyPresetRoutesEveryTurn(t *testing.T) {
 	r, cl := setup("a", "b", "c")
-	cl.Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"a", "b", "c"}, Sticky: new(false)}
+	cl.Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"a", "b", "c"}, Sticky: new(false)}
 	r.SetConfig(r.cfg.Load())
 
 	seen := map[string]bool{}
@@ -146,8 +146,8 @@ func TestANonStickyPresetRoutesEveryTurn(t *testing.T) {
 // one at the same time, and each behaves its own way.
 func TestStickyIsPerPreset(t *testing.T) {
 	r, cl := setup("a", "b")
-	cl.Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"a", "b"}}
-	cl.Presets["roam"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"a", "b"}, Sticky: new(false)}
+	cl.Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"a", "b"}}
+	cl.Names["roam"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"a", "b"}, Sticky: new(false)}
 	r.SetConfig(r.cfg.Load())
 
 	first, err := r.Plan(cl, "text", "s1", "/v1/chat/completions", t0)
@@ -184,7 +184,7 @@ func TestStickyIsPerPreset(t *testing.T) {
 func TestThreeErrorsEvictFromThatPresetOnly(t *testing.T) {
 	r, cl := setup("a", "b")
 	// a second preset on the same client, to prove eviction is per preset
-	cl.Presets["text2"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"a", "b"}}
+	cl.Names["text2"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"a", "b"}}
 	r.SetConfig(r.cfg.Load())
 
 	for i := range 3 {
@@ -276,7 +276,7 @@ func TestAllEvictedReportsAnError(t *testing.T) {
 // A preset named on the wrong endpoint is refused: an image preset cannot serve a chat request.
 func TestPresetCategoryMustMatchTheEndpoint(t *testing.T) {
 	r, cl := setup("a")
-	cl.Presets["image"] = config.Preset{Category: "images", Optimization: "cheapest", Models: []string{"a"}}
+	cl.Names["image"] = config.ModelName{Category: "images", Preset: "cheapest", Models: []string{"a"}}
 	r.SetConfig(r.cfg.Load())
 	if _, err := r.Plan(cl, "image", "s", "/v1/chat/completions", t0); err == nil {
 		t.Fatal("an images preset must not answer a chat request")
@@ -338,8 +338,8 @@ func TestRankingsAreKeyedPerClientPreset(t *testing.T) {
 	if rk == nil {
 		t.Fatal("the preset must have a ranking")
 	}
-	if rk.Client != "c" || rk.Preset != "text" {
-		t.Fatalf("ranking is for %s/%s", rk.Client, rk.Preset)
+	if rk.Client != "c" || rk.Name != "text" {
+		t.Fatalf("ranking is for %s/%s", rk.Client, rk.Name)
 	}
 }
 
@@ -348,7 +348,7 @@ func TestRankingsAreKeyedPerClientPreset(t *testing.T) {
 func TestSystemOneServesTheChatPath(t *testing.T) {
 	r, cl := setup("a")
 	r.cat.Snapshot().Models["sys"] = &catalog.Model{ID: "sys", Provider: "p", Endpoint: "systemone", Endpoints: []string{"systemone"}, InUSD: 1, OutUSD: 2}
-	cl.Presets["systemone"] = config.Preset{Category: "systemone", Optimization: "cheapest", Models: []string{"sys"}}
+	cl.Names["systemone"] = config.ModelName{Category: "systemone", Preset: "cheapest", Models: []string{"sys"}}
 	r.SetConfig(r.cfg.Load())
 
 	if _, err := r.Plan(cl, "systemone", "s", "/v1/chat/completions", t0); err != nil {
@@ -444,7 +444,7 @@ func TestASlowModelIsTakenOutWithItsReasonAndComesBack(t *testing.T) {
 		t.Fatalf("first cooldown %s, want 30m", got)
 	}
 	// the other models of the preset keep serving
-	p, err := r.Plan(&config.Client{Name: "c", Presets: map[string]config.Preset{"text": {Category: "chat"}}}, "text", "", "/v1/chat/completions", at)
+	p, err := r.Plan(&config.Client{Name: "c", Names: map[string]config.ModelName{"text": {Category: "chat"}}}, "text", "", "/v1/chat/completions", at)
 	if err != nil {
 		t.Fatal(err)
 	}

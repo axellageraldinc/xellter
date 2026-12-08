@@ -1,7 +1,7 @@
 // Package effort reads the reasoning effort a request asks for, and remembers which models refuse it.
 //
 // A client asks for an effort ("none", "low", "medium", ...). The gateway forwards it and does not choose a
-// model by it (ADR 0028): measured against kenari, most models ignore "none" and a few answer HTTP 400 to it, and
+// model by it (ADR 0028): measured across upstreams, most models ignore "none" and a few answer HTTP 400 to it, and
 // nothing in the catalog says which. The one fact worth keeping is a refusal. A model that answered 400 to the
 // field is served without it from then on, and the client never sees the refusal.
 package effort

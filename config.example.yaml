@@ -9,7 +9,7 @@ server:
   display_currency: USD           # USD (default) or IDR
 
 # Upstream providers. Supported types: openai, openrouter, anthropic, gemini, typesafe, kenari.
-# Keys live under providers (shared across all clients by default; set `clients: [app]` to scope a key).
+# Keys live under providers and are shared across all clients.
 # Secret values are stored in data/secrets.env, never in this file.
 providers:
   - id: openai
@@ -58,7 +58,7 @@ providers:
 # usage:
 #   compare_models: [openai/gpt-4o, anthropic/claude-sonnet-4-5]
 
-# Local models served from this machine (ADR 0033). Free, no key, auto-added to matching presets.
+# Local models served from this machine (ADR 0033). Free, no key, auto-added to matching model names.
 # local_models:
 #   - id: maleo-small-id
 #     category: audio_transcription
@@ -83,5 +83,5 @@ routing:
   quarantine_minutes: 30
   repin_first_token_s: 15
 
-# Clients (the apps that call xellter) and their presets live in SQLite (ADR 0037).
+# Clients (the apps that call xellter) and their model names live in SQLite (ADR 0037).
 # Add one in the panel or with `xellter client add`.

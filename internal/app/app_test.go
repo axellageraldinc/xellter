@@ -208,29 +208,29 @@ func setupWith(t testing.TB, mutate func(*config.Config), source func(f *fake) c
 	cfg.Providers = []config.Provider{{
 		ID: "kenari", Type: "kenari", BaseURL: f.srv.URL, UserAgent: "test", AccountKeyEnv: "KENARI_ACCOUNT_KEY", BareIDs: true,
 		Keys: []config.ProviderKey{
-			{Name: "plan", KeyEnv: "KEY_PLAN", Clients: []string{"babu"}},
-			{Name: "topup", KeyEnv: "KEY_TOPUP", Clients: []string{"babu"}},
-			{Name: "locked-k", KeyEnv: "KEY_LOCKED", Clients: []string{"locked"}},
-			{Name: "direct-k", KeyEnv: "KEY_DIRECT", Clients: []string{"direct"}},
-			{Name: "coded-k", KeyEnv: "KEY_CODED", Clients: []string{"coded"}},
+			{Name: "plan", KeyEnv: "KEY_PLAN"},
+			{Name: "topup", KeyEnv: "KEY_TOPUP"},
+			{Name: "locked-k", KeyEnv: "KEY_LOCKED"},
+			{Name: "direct-k", KeyEnv: "KEY_DIRECT"},
+			{Name: "coded-k", KeyEnv: "KEY_CODED"},
 		},
 	}}
 	key := "xl-testkey"
 	// babu: every category, all models, so a test can drive any endpoint.
-	all := map[string]config.Preset{
-		"text":  {Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free", "cheap-b", "pro-c", "promo-d"}},
-		"image": {Category: "images", Optimization: "cheapest", Models: []string{"img-paid", "img-free:free"}},
-		"stt":   {Category: "audio_transcription", Optimization: "cheapest", Models: []string{"stt-1"}},
+	all := map[string]config.ModelName{
+		"text":  {Category: "chat", Preset: "cheapest", Models: []string{"free-a:free", "cheap-b", "pro-c", "promo-d"}},
+		"image": {Category: "images", Preset: "cheapest", Models: []string{"img-paid", "img-free:free"}},
+		"stt":   {Category: "audio_transcription", Preset: "cheapest", Models: []string{"stt-1"}},
 	}
 	cfg.Clients = []config.Client{
-		{Name: "babu", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey(key), KeyHint: "…babu", Presets: all},
+		{Name: "babu", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey(key), KeyHint: "…babu", Names: all},
 		{Name: "locked", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-locked"),
-			Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b"}}}},
-		{Name: "off", Enabled: false, Purpose: "general", KeyHash: proxy.HashKey("xl-off"), Presets: all},
+			Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}}}},
+		{Name: "off", Enabled: false, Purpose: "general", KeyHash: proxy.HashKey("xl-off"), Names: all},
 		{Name: "direct", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-direct"),
-			Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b"}}}},
+			Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}}}},
 		{Name: "coded", Enabled: true, Purpose: "coding", KeyHash: proxy.HashKey("xl-coded"),
-			Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "balanced", Models: []string{"cheap-b", "pro-c", "promo-d"}}}},
+			Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "balanced", Models: []string{"cheap-b", "pro-c", "promo-d"}}}},
 	}
 	if mutate != nil {
 		mutate(cfg)
@@ -360,7 +360,7 @@ func TestPresetRoutesToFreeOrPlanFirstAndRewritesModel(t *testing.T) {
 func TestAFailingModelIsSkippedAfterwards(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
 		c.Routing.Retries = 1
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
 	})
 	e.f.chat = func(c call, n int) (int, string) {
 		if c.Model == "free-a:free" {
@@ -390,7 +390,7 @@ func TestAFailingModelIsSkippedAfterwards(t *testing.T) {
 func TestRateLimitCooldownIsAccountWide(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
 		c.Routing.Retries = 1
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"free-a:free"}}
 	})
 	e.f.chat = func(c call, n int) (int, string) {
 		return 429, `{"error":{"code":"rate_limit_exceeded","message":"slow down"}}`
@@ -423,7 +423,7 @@ func TestRateLimitCooldownIsAccountWide(t *testing.T) {
 func TestRetriableErrorRetriesTheSameModelOnce(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
 		c.Routing.Retries = 1
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
 	})
 	e.f.chat = func(c call, n int) (int, string) {
 		if c.Model == "free-a:free" {
@@ -447,7 +447,7 @@ func TestRetriableErrorRetriesTheSameModelOnce(t *testing.T) {
 // With the default of no retries, the first retriable failure moves on to the next model at once.
 func TestNoRetryByDefaultMovesOnAtOnce(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
 	})
 	e.f.chat = func(c call, n int) (int, string) {
 		if c.Model == "free-a:free" {
@@ -470,7 +470,7 @@ func TestNoRetryByDefaultMovesOnAtOnce(t *testing.T) {
 // With no retries and no other model, the caller gets the upstream's own error after one call.
 func TestNoRetryAndNoOtherModelRelaysTheError(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"free-a:free"}}
 	})
 	e.f.chat = func(c call, n int) (int, string) {
 		return 503, `{"error":{"code":"upstream_error","message":"down"}}`
@@ -487,7 +487,7 @@ func TestNoRetryAndNoOtherModelRelaysTheError(t *testing.T) {
 // A non-retriable error is not retried on the same model: the next model takes over at once.
 func TestNonRetriableErrorMovesOnAtOnce(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
 	})
 	e.f.chat = func(c call, n int) (int, string) {
 		if c.Model == "free-a:free" {
@@ -506,7 +506,7 @@ func TestNonRetriableErrorMovesOnAtOnce(t *testing.T) {
 
 func TestThreeErrorsEvictTheModelFromThePreset(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"free-a:free", "cheap-b"}}
 	})
 	e.f.chat = func(c call, n int) (int, string) {
 		if c.Model == "free-a:free" {
@@ -553,7 +553,7 @@ func TestThreeErrorsEvictTheModelFromThePreset(t *testing.T) {
 
 func TestStreamingAndUsageAccounting(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}}
 	})
 	resp, body := e.post(t, e.keyCl, "/v1/chat/completions", `{"model":"text","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	if resp.StatusCode != 200 || !strings.Contains(body, "t0") || !strings.Contains(body, "[DONE]") {
@@ -659,7 +659,7 @@ func TestModelListShowsOnlyAllowedPresets(t *testing.T) {
 
 func TestLearnsAllowedModelsFromRestrictedKey(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"pro-c", "cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"pro-c", "cheap-b"}}
 		c.Providers[0].Keys = c.Providers[0].Keys[:1]
 	})
 	e.f.chat = func(c call, n int) (int, string) {

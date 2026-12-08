@@ -1,4 +1,4 @@
-// Package bench downloads public quality leaderboards and maps them onto kenari model ids.
+// Package bench downloads public quality leaderboards and maps them onto catalog model ids.
 //
 // Sources, all free and keyless:
 //   - the Arena (LMArena) leaderboard dataset on Hugging Face, which publishes human-preference ratings

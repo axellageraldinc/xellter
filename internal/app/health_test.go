@@ -178,7 +178,7 @@ func TestHealthzReportsLostLogRows(t *testing.T) {
 // kenari's free models sometimes answer 200 with a message that says nothing. The caller cannot use it, so the
 // request moves to the next model and the model is marked down (ADR 0046).
 func twoModels(c *config.Config) {
-	c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free", "cheap-b", "pro-c"}}
+	c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"free-a:free", "cheap-b", "pro-c"}}
 }
 
 // hit posts requests, one session each, until the model has been called n times, and returns the answers. The ring
@@ -226,7 +226,7 @@ func TestAnEmptyAnswerFailsOverAndEvictsAfterThree(t *testing.T) {
 // When no other model can be tried the empty answer is what the caller gets, as it did before.
 func TestAnEmptyAnswerIsRelayedWhenNoModelIsLeft(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}}
 	})
 	e.f.chat = func(c call, n int) (int, string) { return 200, emptyJSON }
 	resp, body := e.post(t, e.keyCl, "/v1/chat/completions", fmt.Sprintf(chatBody, "text"))

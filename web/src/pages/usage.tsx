@@ -154,7 +154,7 @@ export function UsagePage() {
       <Card className="mt-4">
         <CardHeader>
           <CardTitle>
-            {level === 'client' ? 'Clients' : level === 'preset' ? `Presets of ${client}` : `Models in ${preset}`}
+            {level === 'client' ? 'Clients' : level === 'preset' ? `Model names of ${client}` : `Models in ${preset}`}
           </CardTitle>
         </CardHeader>
         {(!data || data.rows.length === 0) ? (
@@ -245,7 +245,7 @@ function CallsCard({ calls, level }: { calls: UsageCall[]; level: 'client' | 'pr
             <THead>
               <TR>
                 {level === 'client' && <TH>Client</TH>}
-                {level === 'preset' && <TH>Preset</TH>}
+                {level === 'preset' && <TH>Model name</TH>}
                 <TH>Model</TH>
                 <TH>Time</TH>
                 <TH>Result</TH>
@@ -302,7 +302,7 @@ function CallsCard({ calls, level }: { calls: UsageCall[]; level: 'client' | 'pr
 
 /**
  * SearchCard is the X search service. It is not a model and has no tokens: it is
- * billed per answer, and kenari's own 503 ("no usable answer") is retried for
+ * billed per answer, and upstream 503 ("no usable answer") is retried for
  * free, so a failure here is a call that gave up and cost nothing.
  */
 function SearchCard({ s }: { s: NonNullable<Usage['search']> }) {

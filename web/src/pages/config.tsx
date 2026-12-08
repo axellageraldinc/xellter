@@ -44,7 +44,7 @@ export function ConfigPage() {
   return (
     <Page
       title="Config file"
-      subtitle="Internal settings as plain text, with a comment above each saying what it does. Clients, keys and presets are edited on their own pages. Saving checks everything first; the previous version is kept."
+      subtitle="Internal settings as plain text, with a comment above each saying what it does. Providers, clients and model names are edited on their own pages. Saving checks everything first; the previous version is kept."
       actions={
         <>
           <Button variant="ghost" size="sm" onClick={load}>

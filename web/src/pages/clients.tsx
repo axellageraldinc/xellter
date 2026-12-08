@@ -1,9 +1,9 @@
 import * as React from 'react'
 import { useNavigate } from 'react-router-dom'
-import { KeyRound, Plus, Users } from 'lucide-react'
+import { Plus, Users } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { ClientRow } from '@/lib/types'
-import { num, pl } from '@/lib/format'
+import { pl } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -44,7 +44,7 @@ export function ClientsPage() {
   return (
     <Page
       title="Clients"
-      subtitle="The apps that call xellter. Each one has its own keys and its own presets."
+      subtitle="The apps that call xellter. Each has its own xellter key, purpose, and model names."
       actions={
         <Button variant="primary" size="sm" onClick={() => setAdding(true)}>
           <Plus />
@@ -68,8 +68,7 @@ export function ClientsPage() {
               <TR>
                 <TH>Client</TH>
                 <TH>Purpose</TH>
-                <TH>Keys</TH>
-                <TH>Presets</TH>
+                <TH>Model names</TH>
                 <TH>Serving</TH>
                 <TH />
               </TR>
@@ -84,17 +83,11 @@ export function ClientsPage() {
                     </div>
                   </TD>
                   <TD className="text-text-secondary">{c.purpose_label || c.purpose}</TD>
+                  <TD className="text-text-secondary">{pl(c.names.length, 'name')}</TD>
                   <TD className="text-text-secondary">
-                    <span className="flex items-center gap-1.5">
-                      <KeyRound className="size-3.5 text-text-muted" />
-                      {num(c.keys.length)}
-                    </span>
-                  </TD>
-                  <TD className="text-text-secondary">{pl(c.presets.length, 'preset')}</TD>
-                  <TD className="text-text-secondary">
-                    {c.presets.length ? (
+                    {c.names.length ? (
                       <div className="space-y-0.5">
-                        {c.presets.map((p) => (
+                        {c.names.map((p) => (
                           <div key={p.name} className="flex items-center gap-2 text-xs">
                             <span className="font-medium text-text">{p.name}</span>
                             <span className="tabular text-text-muted">
@@ -159,7 +152,6 @@ function AddClientDialog({
 }) {
   const [name, setName] = React.useState('')
   const [purpose, setPurpose] = React.useState('general')
-  const [apiKey, setApiKey] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
 
@@ -169,7 +161,7 @@ function AddClientDialog({
     try {
       const r = await api<{ key: string }>('clients', {
         method: 'POST',
-        body: { action: 'create', name: name.trim(), purpose, key: apiKey },
+        body: { action: 'create', name: name.trim(), purpose },
       })
       onDone(name.trim().replace(/\s+/g, '-'), r.key)
     } catch (e) {
@@ -200,7 +192,7 @@ function AddClientDialog({
           </Field>
           <Field
             label="Purpose"
-            hint="How this client's text preset is scored. It reorders the pool; it never changes which models are in it."
+            hint="How this client's text model names are scored. It reorders the pool; it never changes which models are in it."
           >
             <Select value={purpose} onValueChange={setPurpose}>
               <SelectTrigger>
@@ -214,15 +206,6 @@ function AddClientDialog({
                 ))}
               </SelectContent>
             </Select>
-          </Field>
-          <Field label="API key" hint="Optional. Stored on this server only, never in the config file.">
-            <Input
-              type="password"
-              value={apiKey}
-              placeholder="sk-…"
-              autoComplete="off"
-              onChange={(e) => setApiKey(e.target.value)}
-            />
           </Field>
           {error && <p className="text-sm text-danger-text">{error}</p>}
         </DialogBody>

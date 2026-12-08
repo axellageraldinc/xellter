@@ -17,10 +17,10 @@ func TestCategoryOptionsOfferVoiceConversationNextToText(t *testing.T) {
 	if len(chat) != 2 {
 		t.Fatalf("chat entries: %+v", chat)
 	}
-	if chat[0].Preset != "text" || chat[0].Fixed || chat[0].Label != "Text" {
+	if chat[0].Name != "text" || chat[0].Fixed || chat[0].Label != "Text" {
 		t.Errorf("the ordinary entry: %+v", chat[0])
 	}
-	if chat[1].Preset != config.VoicePreset || !chat[1].Fixed || chat[1].Label != "Voice Conversation" {
+	if chat[1].Name != config.VoiceName || !chat[1].Fixed || chat[1].Label != "Voice Conversation" {
 		t.Errorf("the voice entry: %+v", chat[1])
 	}
 	for _, o := range categoryOptions() {
@@ -30,7 +30,7 @@ func TestCategoryOptionsOfferVoiceConversationNextToText(t *testing.T) {
 	}
 }
 
-func TestPresetLabelNamesTheVoicePresetApart(t *testing.T) {
+func TestPresetLabelNamesTheVoiceNameApart(t *testing.T) {
 	if presetLabel("voice-conversation", "chat") != "Voice Conversation" || presetLabel("xellter", "chat") != "Text" || presetLabel("voice-conversation", "images") != "Image" {
 		t.Fatal("labels")
 	}

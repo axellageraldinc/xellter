@@ -11,7 +11,6 @@ import { Table, TBody, TD, TH, THead, TR, Empty } from '@/components/ui/table'
 import { Stat, StatRow } from '@/components/stat'
 import { Chart } from '@/components/chart'
 import { Page } from '@/components/shell'
-import { ProvidersCard } from '@/components/providers-card'
 import { useToast } from '@/components/ui/toast'
 
 /** The plan windows, shortest first: the five-hour one, then the week, then the month. */
@@ -165,10 +164,9 @@ export function OverviewPage() {
             <THead>
               <TR>
                 <TH>Client</TH>
-                <TH>Keys &amp; presets</TH>
+                <TH>Model names</TH>
                 <TH className="text-right">Requests 24 h</TH>
                 <TH className="text-right">Cost 24 h</TH>
-                <TH />
               </TR>
             </THead>
             <TBody>
@@ -181,7 +179,7 @@ export function OverviewPage() {
                     </span>
                   </TD>
                   <TD className="text-text-secondary">
-                    {pl(c.keys.length, 'key')} · {pl(c.presets.length, 'preset')}
+                    {pl(c.names.length, 'name')}
                   </TD>
                   <TD className="tabular text-right">{num(c.requests_24h)}</TD>
                   <TD className="tabular text-right">{money(c.cost_24h)}</TD>
@@ -191,7 +189,6 @@ export function OverviewPage() {
           </Table>
         )}
       </Card>
-      <ProvidersCard data={data} reload={load} />
     </Page>
   )
 }
@@ -206,7 +203,7 @@ function PlanCard({ provider, account, multi }: { provider: ProviderOption; acco
         <CardContent className="py-3 text-xs text-text-muted">
           <span className="font-medium text-text-secondary">{provider.id}</span>
           {provider.keys === 0
-            ? ': no API key yet. Add one under Providers below.'
+            ? ': no API key yet. Add one on the Providers page.'
             : ': active.'}
         </CardContent>
       </Card>
@@ -250,7 +247,7 @@ function PlanCard({ provider, account, multi }: { provider: ProviderOption; acco
               })
             ) : (
               <p className="text-xs text-text-muted">
-                {provider.id} has not reported the plan windows yet. Add its account key (Providers, below) to read them.
+                {provider.id} has not reported the plan windows yet. Add its account key on the Providers page to read them.
               </p>
             )}
             {account.balance_usd !== undefined && account.balance_usd > 0 && (

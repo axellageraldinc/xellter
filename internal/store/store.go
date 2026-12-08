@@ -599,6 +599,68 @@ func (s *Store) ModelUsage(since time.Time, client string) ([]ModelUsageRow, err
 	return out, rows.Err()
 }
 
+// ProviderUsageRow aggregates traffic attributed to one upstream provider.
+type ProviderUsageRow struct {
+	Provider string  `json:"provider"`
+	Requests int     `json:"requests"`
+	Errors   int     `json:"errors"`
+	InTok    int64   `json:"in_tok"`
+	OutTok   int64   `json:"out_tok"`
+	CostUSD  float64 `json:"cost_usd"`
+}
+
+// ProviderUsage aggregates request counts, errors, tokens, and USD spend per provider since `since`.
+func (s *Store) ProviderUsage(since time.Time, knownProviders []string, bareProvider string) (map[string]ProviderUsageRow, error) {
+	rows, err := s.db.Query(`SELECT upstream, model, COUNT(*), SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END), COALESCE(SUM(in_tok),0), COALESCE(SUM(out_tok),0), COALESCE(SUM(cost),0)
+		FROM requests WHERE ts>=? GROUP BY upstream, model`, since.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	known := make(map[string]bool, len(knownProviders))
+	for _, p := range knownProviders {
+		known[p] = true
+	}
+	resolve := func(up, model string) string {
+		if up == "local" {
+			return "local"
+		}
+		if p, _, ok := strings.Cut(model, "/"); ok && known[p] {
+			return p
+		}
+		if p, _, ok := strings.Cut(up, "/"); ok && known[p] {
+			return p
+		}
+		if bareProvider != "" {
+			return bareProvider
+		}
+		if p, _, ok := strings.Cut(up, "/"); ok && p != "" {
+			return p
+		}
+		return "unknown"
+	}
+	out := map[string]ProviderUsageRow{}
+	for rows.Next() {
+		var up, model sql.NullString
+		var reqs, errs int
+		var inTok, outTok int64
+		var cost float64
+		if err := rows.Scan(&up, &model, &reqs, &errs, &inTok, &outTok, &cost); err != nil {
+			return nil, err
+		}
+		pid := resolve(up.String, model.String)
+		cur := out[pid]
+		cur.Provider = pid
+		cur.Requests += reqs
+		cur.Errors += errs
+		cur.InTok += inTok
+		cur.OutTok += outTok
+		cur.CostUSD += cost
+		out[pid] = cur
+	}
+	return out, rows.Err()
+}
+
 // RecentRow is a request for the log view.
 type RecentRow struct {
 	TS        int64   `json:"ts"`
@@ -1286,7 +1348,7 @@ func (s *Store) Search(since time.Time, client string) (SearchSummary, error) {
 
 // ---- balance history ----
 
-// LogBalance records the balance of an account as kenari reported it. Samples older than 100 days are dropped.
+// LogBalance records the balance of an account as its provider reported it. Samples older than 100 days are dropped.
 func (s *Store) LogBalance(account string, idr float64, at time.Time) {
 	_, _ = s.db.Exec(`INSERT INTO balance_log(ts,account,idr) VALUES(?,?,?)`, at.UnixMilli(), account, idr)
 	_, _ = s.db.Exec(`DELETE FROM balance_log WHERE ts<?`, at.AddDate(0, 0, -100).UnixMilli())

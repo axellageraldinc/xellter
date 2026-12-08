@@ -683,7 +683,6 @@ type Status struct {
 	Name         string    `json:"name"`
 	Label        string    `json:"label"`
 	Provider     string    `json:"provider"`
-	Clients      []string  `json:"clients,omitempty"`
 	Capability   string    `json:"capability,omitempty"`
 	Account      string    `json:"account"`
 	Tier         string    `json:"tier"`
@@ -703,8 +702,8 @@ func (k *Key) Status(now time.Time) Status {
 	a := k.acct
 	st := Status{
 		Name: k.Name, Label: k.label, Provider: k.providerID,
-		Clients: append([]string(nil), k.cfg.Clients...), Capability: k.capable,
-		Account: a.Name, Tier: a.tier(now), HasSecret: k.secret != "",
+		Capability: k.capable,
+		Account:    a.Name, Tier: a.tier(now), HasSecret: k.secret != "",
 		CooldownEnd: k.cooldown, BreakerEnd: k.breaker, LastError: k.lastErr, LastOK: k.lastOK,
 	}
 	for m, until := range k.blocked {
