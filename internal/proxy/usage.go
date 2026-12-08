@@ -92,14 +92,9 @@ func modalities(m *catalog.Model) string {
 	return strings.Join(out, "+")
 }
 
-func billingClass(s *Server, cl *config.Client, m *catalog.Model, snap *catalog.Snapshot, now time.Time) string {
+func billingClass(_ *Server, _ *config.Client, m *catalog.Model, _ *catalog.Snapshot, _ time.Time) string {
 	if m.Free {
 		return "free"
 	}
-	for _, k := range s.pool.ClientKeys(cl.Name) {
-		if k.Offers(m) && k.Covered(m, snap, now) {
-			return "plan"
-		}
-	}
-	return "balance"
+	return "paid"
 }

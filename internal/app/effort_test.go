@@ -206,14 +206,14 @@ func TestTheNestedEffortShapeIsUnderstood(t *testing.T) {
 }
 
 // The model list tells a client which efforts a model supports, from the metadata
-// kenari publishes.
+// the upstream publishes.
 func TestTheModelListCarriesTheSupportedEfforts(t *testing.T) {
 	e := setup(t, nil)
 	resp, body := e.get(t, e.keyCl, "/v1/models")
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d: %s", resp.StatusCode, body)
 	}
-	// pro-c publishes "none, low, medium, high" in kenari's own catalog, and the
+	// pro-c publishes "none, low, medium, high" in the upstream catalog, and the
 	// gateway passes it on so a client can offer the right choices.
 	var list struct {
 		Data []struct {

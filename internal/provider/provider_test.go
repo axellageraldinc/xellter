@@ -2,59 +2,30 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 )
 
-func TestKenariAdapterCatalogNormalizesToUSD(t *testing.T) {
-	end := time.Now().Add(72 * time.Hour).Unix()
+func TestOpenAIAdapterCatalogAndPrepareRequest(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("modality") == "embedding" {
-			io.WriteString(w, `{"data":[{"id":"bge-m3","endpoints":["embeddings"],"pricing":{"free":false,"input":17000000000}}]}`)
-			return
-		}
-		if r.URL.Query().Get("modality") == "systemone" {
-			io.WriteString(w, `{"data":[{"id":"jev-1-14","endpoints":["systemone"],"pricing":{"free":false,"input":1700000000,"output":1700000000}}]}`)
-			return
-		}
-		io.WriteString(w, `{"data":[{"id":"m","endpoints":["chat"],"owned_by":"o","context_length":64000,"tool_call":true,"reasoning":true,"protocols":["openai-chat","anthropic"],"modalities":{"input":["text","image"]},"pricing":{"free":false,"input":17000000000,"output":34000000000,"cache_read":1700000000}}]}`)
-	})
-	mux.HandleFunc("/api/public/pricing", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"free_tier":{"daily":50,"rpm":5,"next":{"daily":1000,"rpm":10},"plan":{"daily":0,"rpm":25},"threshold_idr":17000},"usd_idr_rate":17000,"items":[{"model":"m","promo":{"percent_off":50,"starts_at":1,"ends_at":%d}}]}`, end)
-	})
-	mux.HandleFunc("/api/plans", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `[{"name":"Indie","price_idr":51000,"budget_5h_micro_idr":0,"budget_week_micro_idr":170000000000,"budget_month_micro_idr":340000000000,"scope_models":["m"],"free_cache_models":["m"]}]`)
+		io.WriteString(w, `{"data":[{"id":"gpt-4o-mini","owned_by":"openai","context_length":128000},{"id":"text-embedding-3-small","owned_by":"openai"}]}`)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	snap, err := Get("kenari").FetchCatalog(context.Background(), srv.Client(), Conn{ID: "kenari", Type: "kenari", BaseURL: srv.URL, UserAgent: "xellter-test"})
+	snap, err := Get("openai").FetchCatalog(context.Background(), srv.Client(), Conn{ID: "oa", Type: "openai", BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := snap.Models["m"]
-	if m == nil || m.InUSD != 1.0 || m.OutUSD != 2.0 || m.CachedUSD != 0.1 {
-		t.Fatalf("expected USD normalized prices (1,2,0.1), got %+v", m)
+	m := snap.Models["gpt-4o-mini"]
+	if m == nil || m.InUSD <= 0 || !SupportsProtocol(m, ProtoOpenAIChat) || !SupportsProtocol(m, ProtoOpenAIResponses) {
+		t.Fatalf("unexpected chat model: %+v", m)
 	}
-	if !SupportsProtocol(m, ProtoOpenAIChat) || !SupportsProtocol(m, ProtoAnthropicMessages) || SupportsProtocol(m, ProtoGeminiGenerate) {
-		t.Fatalf("unexpected protocol support: %v", m.Protocols)
-	}
-	if snap.Models["bge-m3"] == nil || snap.Models["bge-m3"].InUSD != 1.0 {
-		t.Fatalf("embedding model: %+v", snap.Models["bge-m3"])
-	}
-	if snap.Models["jev-1-14"] == nil || snap.Models["jev-1-14"].Endpoint != "systemone" {
-		t.Fatalf("systemone model: %+v", snap.Models["jev-1-14"])
-	}
-	if tier, ok := snap.HasTier("kenari"); !ok || tier.ThreshUSD != 1.0 || tier.Free.Daily != 50 {
-		t.Fatalf("tier: %+v %v", tier, ok)
-	}
-	if pl := snap.Plan("kenari", "indie"); pl == nil || pl.BudgetWeekUSD != 10.0 || pl.BudgetMonUSD != 20.0 {
-		t.Fatalf("plan: %+v", pl)
+	if emb := snap.Models["text-embedding-3-small"]; emb == nil || emb.Endpoint != "embeddings" {
+		t.Fatalf("unexpected embedding model: %+v", emb)
 	}
 }
 

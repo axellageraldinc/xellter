@@ -1,28 +1,8 @@
 /** The formatting helpers the panel uses everywhere. */
 
-let displayCurrency: 'USD' | 'IDR' = 'USD'
-let usdIdrRate = 17500
-
-/** setDisplayCurrency sets the panel's display currency and FX rate (from server config/catalog). */
-export function setDisplayCurrency(cur?: string, fx?: number): void {
-  if (cur === 'IDR' || cur === 'USD') displayCurrency = cur
-  if (fx && fx > 0) usdIdrRate = fx
-}
-
-export function getDisplayCurrency(): 'USD' | 'IDR' {
-  return displayCurrency
-}
-
-/** money formats a canonical USD amount in the active display currency (USD default, or IDR). */
+/** money formats a canonical USD amount cleanly. */
 export function money(usd: number | null | undefined): string {
   if (usd == null) return '—'
-  if (displayCurrency === 'IDR') {
-    const idrVal = usd * usdIdrRate
-    if (idrVal === 0) return 'Rp0'
-    if (Math.abs(idrVal) >= 1e6) return 'Rp' + (idrVal / 1e6).toFixed(idrVal % 1e6 ? 1 : 0) + 'M'
-    if (Math.abs(idrVal) >= 1e3) return 'Rp' + Math.round(idrVal / 1e3) + 'k'
-    return 'Rp' + compactNum(idrVal)
-  }
   if (usd === 0) return '$0'
   const abs = Math.abs(usd)
   const sign = usd < 0 ? '-' : ''
@@ -30,12 +10,6 @@ export function money(usd: number | null | undefined): string {
   if (abs >= 1) return sign + '$' + abs.toFixed(2)
   if (abs >= 0.01) return sign + '$' + abs.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
   return sign + '$' + abs.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
-}
-
-function compactNum(n: number): string {
-  if (Math.abs(n) >= 100) return Math.round(n).toLocaleString('en-US')
-  const s = (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4)).replace(/0+$/, '')
-  return s.endsWith('.') ? s.slice(0, -1) : s
 }
 
 /** num formats a count with thin separators. */

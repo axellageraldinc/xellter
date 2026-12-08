@@ -302,7 +302,6 @@ export function NameCard({
                 <TR>
                   <TH className="w-8">#</TH>
                   <TH>Model</TH>
-                  <TH>Billing</TH>
                   <TH className="text-right">Score</TH>
                   <TH>Last 24 h</TH>
                   <TH>Why it is here</TH>
@@ -313,10 +312,10 @@ export function NameCard({
                   <TR key={c.model}>
                     <TD className="tabular text-text-muted">{i + 1}</TD>
                     <TD className="mono">
-                      {c.model}
-                    </TD>
-                    <TD>
-                      <BillingBadge billing={c.billing} />
+                      <span className="flex items-center gap-1.5">
+                        {c.model}
+                        <BillingBadge billing={c.billing} />
+                      </span>
                     </TD>
                     <TD className="tabular text-right">{c.score.toFixed(3)}</TD>
                     <TD className="tabular text-xs whitespace-nowrap text-text-muted" data-testid="model-stat">
@@ -693,10 +692,9 @@ const SORTS = [
   { value: 'ctx_desc', label: 'Context, largest first' },
 ]
 const BILLING_FILTERS = [
-  { value: 'all', label: 'Any billing' },
+  { value: 'all', label: 'Any price' },
   { value: 'free', label: 'Free' },
-  { value: 'plan', label: 'Plan' },
-  { value: 'payg', label: 'Pay as you go' },
+  { value: 'paid', label: 'Paid' },
 ]
 const THINK_FILTERS = [
   { value: 'all', label: 'Any thinking' },
@@ -752,8 +750,7 @@ function sortCmp(sort: string): ((a: CatalogRow, b: CatalogRow) => number) | nul
 
 function matchBilling(m: CatalogRow, f: string): boolean {
   if (f === 'all') return true
-  const b = m.free ? 'free' : (m.billing || '').toLowerCase() === 'balance' ? 'payg' : (m.billing || '').toLowerCase()
-  return b === f
+  return f === 'free' ? m.free : !m.free
 }
 
 function matchThinking(m: CatalogRow, f: string): boolean {

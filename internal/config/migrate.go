@@ -10,8 +10,7 @@ import (
 
 // legacyConfig is the pre-rewrite shape, read only to migrate it.
 type legacyConfig struct {
-	Server  Server       `yaml:"server"`
-	Kenari  LegacyKenari `yaml:"kenari"`
+	Server  Server `yaml:"server"`
 	Routing struct {
 		StickySession *bool `yaml:"sticky_session"`
 	} `yaml:"routing"`
@@ -41,14 +40,12 @@ func Migrate(data []byte) (*Config, string, error) {
 	}
 	c := Default()
 	c.Server = old.Server
-	lk := old.Kenari
-	c.LegacyKenari = &lk
 	var notes []string
 	for _, oc := range old.Clients {
 		cl := Client{Name: oc.Name, Enabled: oc.Enabled, Purpose: "general", KeyHash: oc.KeyHash, KeyHint: oc.KeyHint, Note: oc.Note,
 			Names: map[string]ModelName{}}
 		for _, k := range oc.Keys {
-			cl.LegacyKeys = append(cl.LegacyKeys, Upstream{Name: k.Name, KeyEnv: k.KeyEnv, Provider: "kenari"})
+			cl.LegacyKeys = append(cl.LegacyKeys, Upstream{Name: k.Name, KeyEnv: k.KeyEnv, Provider: "openai"})
 		}
 		names := make([]string, 0, len(oc.Presets))
 		for n := range oc.Presets {

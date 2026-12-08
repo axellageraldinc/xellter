@@ -1,8 +1,8 @@
 import * as React from 'react'
-import { KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { ProviderOption, ProvidersResponse, ProviderUsageRow } from '@/lib/types'
-import { money, num, pl, setDisplayCurrency } from '@/lib/format'
+import { money, num, pl } from '@/lib/format'
 import { Badge, Dot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -67,13 +67,6 @@ const PROVIDER_META: Record<string, ProviderMeta> = {
     defaultUrl: 'https://api.typesafe.ai',
     placeholder: 'https://api.typesafe.ai',
   },
-  kenari: {
-    label: 'Kenari',
-    badge: 'Kenari',
-    summary: 'Kenari catalog, currency conversion, promo/plan quota polling, key probing, and /v1/x/search.',
-    defaultUrl: 'https://kenari.id',
-    placeholder: 'https://kenari.id',
-  },
 }
 
 const metaOf = (t: string): ProviderMeta =>
@@ -88,7 +81,6 @@ const metaOf = (t: string): ProviderMeta =>
 type Dlg =
   | { kind: 'add' }
   | { kind: 'edit'; p: ProviderOption }
-  | { kind: 'account'; p: ProviderOption }
   | { kind: 'add-key'; provider: string }
 
 function fmtTokens(u?: ProviderUsageRow) {
@@ -107,7 +99,6 @@ export function ProvidersPage() {
 
   const load = React.useCallback(async () => {
     const res = await api<ProvidersResponse>('providers')
-    setDisplayCurrency(res.display_currency, res.usd_idr)
     setData(res)
   }, [])
 
@@ -128,7 +119,7 @@ export function ProvidersPage() {
 
   if (!data) return <Page title="Providers">Loading…</Page>
 
-  const types = data.types ?? ['openai', 'openrouter', 'anthropic', 'gemini', 'typesafe', 'kenari']
+  const types = data.types ?? ['openai', 'openrouter', 'anthropic', 'gemini', 'typesafe']
   const providers = data.providers ?? []
 
   return (
@@ -182,15 +173,10 @@ export function ProvidersPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <CardTitle>{p.id}</CardTitle>
                       <Badge tone="neutral">{metaOf(p.type).badge}</Badge>
-                      {p.account_key_configured && <Badge tone="success">account key</Badge>}
-                      {p.account?.plan && <Badge tone="primary">{p.account.plan}</Badge>}
                     </div>
                     <div className="mono mt-1 truncate text-xs text-text-muted">{p.base_url}</div>
                     <div className="mt-1 text-xs text-text-muted">
                       {pl(p.models, 'model')} · {pl(p.keys, 'key')}
-                      {p.account?.balance_usd !== undefined && p.account.balance_usd > 0 && (
-                        <> · balance {money(p.account.balance_usd)}</>
-                      )}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -201,11 +187,6 @@ export function ProvidersPage() {
                     <Button variant="ghost" size="icon-sm" title="Edit provider" onClick={() => setDlg({ kind: 'edit', p })}>
                       <Pencil />
                     </Button>
-                    {p.supports_account_key && (
-                      <Button variant="ghost" size="icon-sm" title="Account key (reads plan/balance)" onClick={() => setDlg({ kind: 'account', p })}>
-                        <KeyRound />
-                      </Button>
-                    )}
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -315,14 +296,6 @@ export function ProvidersPage() {
           provider={dlg.provider}
           onClose={() => setDlg(null)}
           onSave={(name, key) => call('keys', { provider: dlg.provider, action: 'add', name, key }, 'Key added')}
-        />
-      )}
-      {dlg?.kind === 'account' && (
-        <AccountKeyDialog
-          provider={dlg.p.id}
-          configured={!!dlg.p.account_key_configured}
-          onClose={() => setDlg(null)}
-          onSave={(key) => call('account-key', { provider: dlg.p.id, key }, key ? 'Account key saved' : 'Account key removed')}
         />
       )}
     </Page>
@@ -452,68 +425,6 @@ function ProviderKeyDialog({
             onClick={async () => {
               setBusy(true)
               await onSave(name.trim(), key.trim())
-              setBusy(false)
-            }}
-          >
-            Save
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function AccountKeyDialog({
-  provider,
-  configured,
-  onClose,
-  onSave,
-}: {
-  provider: string
-  configured: boolean
-  onClose: () => void
-  onSave: (key: string) => Promise<void>
-}) {
-  const [key, setKey] = React.useState('')
-  const [busy, setBusy] = React.useState(false)
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Account key of {provider}</DialogTitle>
-          <DialogDescription>
-            Optional read-only key used to read plan quota and balance, never to serve requests. Stored on this server only.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogBody>
-          <Field label="Account key" htmlFor="acct-key">
-            <Input id="acct-key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
-          </Field>
-        </DialogBody>
-        <DialogFooter>
-          {configured && (
-            <Button
-              variant="ghost"
-              className="mr-auto text-danger-text"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true)
-                await onSave('')
-                setBusy(false)
-              }}
-            >
-              Remove key
-            </Button>
-          )}
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            disabled={busy || !key.trim()}
-            onClick={async () => {
-              setBusy(true)
-              await onSave(key.trim())
               setBusy(false)
             }}
           >

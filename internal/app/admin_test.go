@@ -354,9 +354,6 @@ func TestAdminKeysAndOverview(t *testing.T) {
 	if _, ok := ae.a.Secrets()["KEY_LOCKED"]; !ok {
 		t.Fatal("provider key secret should remain when a client is deleted")
 	}
-	if r, b := ae.do(t, ck, "POST", "/api/account-key", map[string]string{"provider": "kenari", "key": "kn-account"}); r.StatusCode != 200 || ae.a.Secrets()["KENARI_ACCOUNT_KEY"] != "kn-account" {
-		t.Fatalf("account key: %d %s", r.StatusCode, b)
-	}
 }
 
 func (ae *adminEnv) post(t *testing.T, key, path, body string) (*http.Response, string) {

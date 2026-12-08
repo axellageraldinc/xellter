@@ -137,48 +137,6 @@ func (a openrouterAdapter) FetchCatalog(ctx context.Context, hc *http.Client, co
 	return snap, nil
 }
 
-// PollAccount checks OpenRouter's key credit limit if an API key is available.
-func (a openrouterAdapter) PollAccount(ctx context.Context, hc *http.Client, conn Conn) (*AccountSnapshot, error) {
-	key := conn.AccountKey
-	if key == "" {
-		key = conn.APIKey
-	}
-	if key == "" {
-		return nil, nil
-	}
-	base := strings.TrimRight(conn.BaseURL, "/")
-	if base == "" {
-		base = a.DefaultBaseURL()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/credits", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, nil
-	}
-	var out struct {
-		Data struct {
-			TotalCredits float64 `json:"total_credits"`
-			TotalUsage   float64 `json:"total_usage"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return nil, err
-	}
-	rem := out.Data.TotalCredits - out.Data.TotalUsage
-	if rem < 0 {
-		rem = 0
-	}
-	return &AccountSnapshot{HasBalance: true, BalanceUSD: rem}, nil
-}
-
 func parsePerTokUSD(s string) float64 {
 	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	if err != nil || v < 0 {

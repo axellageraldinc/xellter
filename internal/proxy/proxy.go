@@ -165,8 +165,6 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.session(w, r, cl)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/v1/videos/"):
 		s.job(w, r, cl, p)
-	case r.Method == http.MethodPost && p == "/v1/x/search":
-		s.search(w, r, cl)
 	case r.Method == http.MethodPost:
 		s.call(w, r, cl)
 	default:
@@ -567,7 +565,7 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, cl *config.Client)
 			// refused by the very block that failure created, or requirement 15 could never fire. The key was
 			// already validated and counted for this request.
 			if try == 1 {
-				if why := at.Key.Reserve(at.Model, snap, s.Now()); why != upstream.OK {
+				if why := at.Key.Reserve(at.Model, snap, s.Now()); why != "" {
 					break // this key cannot take it; the model's next key is the next attempt
 				}
 			}
@@ -774,7 +772,6 @@ func (s *Server) conn(cfg *config.Config, providerID string) config.Provider {
 func toProviderConn(p config.Provider) provider.Conn {
 	return provider.Conn{
 		ID: p.ID, Type: p.Type, BaseURL: p.BaseURL, UserAgent: p.UserAgent,
-		Currency: p.Currency, USDPerUnit: p.USDPerUnit,
 	}
 }
 
@@ -959,16 +956,12 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cl *config.Client
 			}
 		}
 	}
-	covered := at.Key.Covered(at.Model, snap, now)
-	switch {
-	case at.Model.Free:
+	if at.Model.Free {
 		row.Billing = "free"
-	case covered:
-		row.Billing = "plan"
-	default:
-		row.Billing = "payg"
+	} else {
+		row.Billing = "paid"
 	}
-	row.CatalogCost = s.cost(cl, at, plan, body, u, covered, now, snap)
+	row.CatalogCost = s.cost(at, body, u, now)
 	if ep := at.Model.Endpoint; !tokenBilled(ep) {
 		_, _, row.Units = mediaUnits(at.Model, body)
 		row.Unit = unitOf(ep)
@@ -979,9 +972,6 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cl *config.Client
 	s.st.Log(row)
 	if row.OK {
 		at.Key.Success(at.Model.ID, now)
-		if row.Billing == "plan" {
-			at.Key.RecordSpend(now, row.CatalogCost)
-		}
 		s.addSpend(cl.Name, row.CatalogCost)
 		s.addPresetSpend(cl.Name, plan.Preset, row.CatalogCost)
 		if strings.HasPrefix(r.URL.Path, "/v1/videos") && total <= 16<<10 { // the whole job JSON is in the tail buffer
@@ -998,13 +988,13 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cl *config.Client
 }
 
 // cost is the price of a finished request in canonical USD.
-func (s *Server) cost(cl *config.Client, at route.Attempt, plan *route.Plan, b *reqBody, u usage, covered bool, now time.Time, snap *catalog.Snapshot) float64 {
+func (s *Server) cost(at route.Attempt, b *reqBody, u usage, now time.Time) float64 {
 	m := at.Model
 	if m.Free {
 		return 0
 	}
 	if tokenBilled(m.Endpoint) {
-		return usageCost(m, u.in, u.out, u.cached, at.Key.FreeCache(m, snap, now), now)
+		return usageCost(m, u.in, u.out, u.cached, false, now)
 	}
 	unit, variant, n := mediaUnits(m, b)
 	return mediaCost(m, unit, variant, n)

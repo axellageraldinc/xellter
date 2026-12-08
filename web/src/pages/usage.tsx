@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ArrowLeft, Coins, PiggyBank, Search, Share2, Wallet, X, Zap } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { Saving, Usage, UsageCall } from '@/lib/types'
-import { localTime, money, ms, num, secs, setDisplayCurrency } from '@/lib/format'
+import { localTime, money, ms, num, secs } from '@/lib/format'
 import { shareStory } from '@/lib/share-story'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -37,7 +37,6 @@ export function UsagePage() {
     if (preset) qs.set('preset', preset)
     if (compare) qs.set('compare', compare)
     const res = await api<Usage>('usage/drill?' + qs)
-    setDisplayCurrency(res.display_currency, res.usd_idr)
     setData(res)
   }, [client, preset, window, compare])
 
@@ -134,20 +133,9 @@ export function UsagePage() {
           icon={Coins}
           tone="accent"
           value={money(totals.cost_usd)}
-          label="at list price, free and plan included"
+          label="estimated spend (USD)"
         />
       </StatRow>
-      {data?.account_strip?.balance_move && data.account_strip.balance_move.samples >= 2 && (
-        <p className="mt-2 text-sm text-text-muted">
-          {data.account_strip.account?.provider || 'Provider'} deducted{' '}
-          <span className="mono text-text">{money(data.account_strip.balance_move.spent_usd)}</span> from the balance
-          {data.account_strip.balance_move.covered_s < (window === '30d' ? 30 * 86400 : 86400) - 3600 &&
-            ` in the last ${Math.round(data.account_strip.balance_move.covered_s / 3600)} h we have readings for`}
-          ; the log prices pay-as-you-go calls in this window at{' '}
-          <span className="mono text-text">{money(data.account_strip.balance_move.payg_catalog_usd)}</span>.
-          {data.account_strip.balance_move.topped_up_usd > 0 && ' A top-up in the window hides the spend between its two readings.'}
-        </p>
-      )}
 
       <SavingsCard data={data} ids={ids} setCompare={setCompare} col={colModel} setCol={setCol} windowLabel={window === '30d' ? 'Last 30 days' : 'Last 24 hours'} />
 

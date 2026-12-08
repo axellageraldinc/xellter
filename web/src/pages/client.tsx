@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Activity, Copy, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { ClientDetail, CategoryOption } from '@/lib/types'
-import { ago, pl, setDisplayCurrency } from '@/lib/format'
+import { ago, pl } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -34,9 +34,7 @@ export function ClientDetailPage() {
   const toast = useToast()
 
   const load = React.useCallback(async () => {
-    const res = await api<ClientDetail>(`client?name=${encodeURIComponent(name)}`)
-    setDisplayCurrency(res.display_currency, res.usd_idr)
-    setD(res)
+    setD(await api<ClientDetail>(`client?name=${encodeURIComponent(name)}`))
   }, [name])
 
   React.useEffect(() => {

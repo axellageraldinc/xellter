@@ -473,44 +473,24 @@ func (r *Router) next(client, preset string) uint64 {
 // keysFor returns the usable keys for a model, best first: free or plan-covered before pay-as-you-go, and
 // equal keys rotated so they share the load.
 func (r *Router) keysFor(cl *config.Client, m *catalog.Model, snap *catalog.Snapshot, now time.Time, reasons map[string]int) []*upstream.Key {
-	type kc struct {
-		k    *upstream.Key
-		tier int
-	}
 	if m.IsLocal() { // served from this machine: no provider key, no limits (ADR 0033)
 		return []*upstream.Key{r.pool.LocalKey()}
 	}
-	var ks []kc
+	var ks []*upstream.Key
 	for _, k := range r.pool.KeysFor(cl.Name, m) {
-		if why := k.Check(m, snap, now); why != upstream.OK {
+		if why := k.Check(m, snap, now); why != "" {
 			if reasons != nil {
 				reasons[why]++
 			}
 			continue
 		}
-		tier := 2
-		if m.Free || k.Covered(m, snap, now) {
-			tier = 1
-		}
-		ks = append(ks, kc{k, tier})
+		ks = append(ks, k)
 	}
-	sort.SliceStable(ks, func(i, j int) bool { return ks[i].tier < ks[j].tier })
 	if len(ks) > 1 {
-		n := 0
-		for n < len(ks) && ks[n].tier == ks[0].tier {
-			n++
-		}
-		if n > 1 {
-			off := int(r.pool.Next() % uint64(n))
-			rot := append(append([]kc{}, ks[off:n]...), ks[:off]...)
-			copy(ks, rot)
-		}
+		off := int(r.pool.Next() % uint64(len(ks)))
+		ks = append(append([]*upstream.Key{}, ks[off:]...), ks[:off]...)
 	}
-	out := make([]*upstream.Key, len(ks))
-	for i, x := range ks {
-		out[i] = x.k
-	}
-	return out
+	return ks
 }
 
 // Pin remembers the model a session is using, so every later request of that session goes there.
@@ -722,8 +702,7 @@ func noCapacity(r *Router, cl *config.Client, snap *catalog.Snapshot, now time.T
 			why = "no usable key"
 		}
 		parts = append(parts, fmt.Sprintf("%s x%d", why, n))
-		switch why {
-		case upstream.RPMLimit, upstream.Cooldown, upstream.BreakerOpen, upstream.NoSecret, upstream.PlanLimit:
+		if strings.Contains(why, "rate limit") || strings.Contains(why, "cooldown") || strings.Contains(why, "circuit") {
 			status, retry = 429, 10*time.Second
 		}
 	}

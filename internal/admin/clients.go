@@ -16,7 +16,6 @@ import (
 	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/effort"
-	"github.com/axellageraldinc/xellter/internal/provider"
 	"github.com/axellageraldinc/xellter/internal/proxy"
 	"github.com/axellageraldinc/xellter/internal/rank"
 	"github.com/axellageraldinc/xellter/internal/route"
@@ -100,24 +99,18 @@ type alert struct {
 	Client string `json:"client,omitempty"` // client page to open
 }
 
-// keyRow is one kenari key of a client. The value is never here: only whether
-// it exists, how far its probe got, and what it learned.
+// keyRow is one provider API key. The secret value is never exposed.
 type keyRow struct {
-	Name         string    `json:"name"`
-	Hint         string    `json:"hint"` // the last four characters, so keys can be told apart; never the key
-	HasSecret    bool      `json:"has_secret"`
-	Probed       bool      `json:"probed"`
-	Unrestricted bool      `json:"unrestricted"` // may call every model
-	Allowed      int       `json:"allowed"`      // models in the learned allow list (0 + unrestricted = all)
-	Blocked      int       `json:"blocked"`      // models the provider refused on this key right now
-	CooldownEnd  time.Time `json:"cooldown_until"`
-	BreakerEnd   time.Time `json:"breaker_until"`
-	LastError    string    `json:"last_error"`
-	LastOK       time.Time `json:"last_ok"`
-	Tier         string    `json:"tier"`
-	State        string    `json:"state"`      // ready | paused | no secret | unchecked
-	Capability   string    `json:"capability"` // "" (a model key) | search
-	Provider     string    `json:"provider"`   // the upstream the key belongs to
+	Name        string    `json:"name"`
+	Hint        string    `json:"hint"` // last four characters; never the key
+	HasSecret   bool      `json:"has_secret"`
+	Blocked     int       `json:"blocked"` // models temporarily blocked on this key
+	CooldownEnd time.Time `json:"cooldown_until"`
+	BreakerEnd  time.Time `json:"breaker_until"`
+	LastError   string    `json:"last_error"`
+	LastOK      time.Time `json:"last_ok"`
+	State       string    `json:"state"`    // ready | paused | no secret
+	Provider    string    `json:"provider"` // the upstream provider
 }
 
 // nameRow is the summary of one model name a client holds.
@@ -156,56 +149,27 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 	snap := h.a.Cat.Snapshot()
 	now := time.Now()
 	cfg := h.a.Cfg()
-	fx := cfg.Server.USDIDR
-	if snap != nil && snap.USDIDR > 0 {
-		fx = snap.USDIDR
-	}
 	out := map[string]any{
-		"uptime_s":         int(now.Sub(h.a.Started).Seconds()),
-		"computed_at":      h.a.Rt.Computed(),
-		"routing":          cfg.Routing,
-		"purposes":         purposeOptions(),
-		"presets":          presetOptions(),
-		"categories":       categoryOptions(),
-		"provider_types":   config.ProviderTypes,
-		"display_currency": cfg.Server.DisplayCurrency,
-		"usd_idr":          fx,
+		"uptime_s":       int(now.Sub(h.a.Started).Seconds()),
+		"computed_at":    h.a.Rt.Computed(),
+		"routing":        cfg.Routing,
+		"purposes":       purposeOptions(),
+		"presets":        presetOptions(),
+		"categories":     categoryOptions(),
+		"provider_types": config.ProviderTypes,
 		"requests": map[string]any{
 			"total": h.a.Px.Total.Load(), "failed": h.a.Px.Failed.Load(),
 			"inflight": h.a.Px.Inflight.Load(), "rtk_saved_chars": h.a.Px.RTKSaved.Load(),
 		},
 	}
 	var accts []upstream.AccountStatus
-	accountKeys := map[string]*keyRow{} // provider -> its read-only account key
 	if snap != nil {
-		planCount := 0
-		var plans []string
-		for _, pl := range snap.Plans {
-			planCount += len(pl)
-			for _, p := range pl {
-				plans = append(plans, p.Name)
-			}
-		}
-		out["catalog"] = map[string]any{"models": len(snap.Models), "age_s": int(now.Sub(snap.Fetched).Seconds()), "degraded": snap.Degraded, "plans": planCount, "usd_idr": fx}
-		for _, k := range h.a.Pool.Keys() {
-			if k.ReadOnly() {
-				row := h.keyRow(k, now)
-				accountKeys[k.Provider()] = &row
-			}
-		}
+		out["catalog"] = map[string]any{"models": len(snap.Models), "age_s": int(now.Sub(snap.Fetched).Seconds()), "degraded": snap.Degraded}
 		for _, a := range h.a.Pool.Accounts() {
-			accts = append(accts, a.Status(snap, now))
+			accts = append(accts, a.Status())
 		}
-		out["plan_names"] = plans
 	}
-	out["accounts"] = accts
 	out["providers"] = h.providerOptions(cfg, now)
-	var keysOut []map[string]any
-	for _, pc := range cfg.ProviderList() {
-		row := accountKeys[pc.ID]
-		keysOut = append(keysOut, map[string]any{"provider": pc.ID, "configured": row != nil, "status": row, "env": accountKeyEnv(pc)})
-	}
-	out["account_keys"] = keysOut
 	rows := h.clientRows(cfg, now, 24*time.Hour)
 	out["clients"] = rows
 	out["alerts"], out["status"] = h.alerts(snap, rows, accts, now)
@@ -235,24 +199,19 @@ func (h *Handler) clientRows(cfg *config.Config, now time.Time, window time.Dura
 	return rows
 }
 
-// keyRow renders one key: whether its secret exists, what the probe learned and
-// whether kenari is currently pausing it.
+// keyRow renders one provider API key's health state.
 func (h *Handler) keyRow(k *upstream.Key, now time.Time) keyRow {
 	st := k.Status(now)
 	row := keyRow{
-		Name: st.Label, Hint: keyHint(k), HasSecret: st.HasSecret, Probed: k.Probed(), Unrestricted: st.Unrestricted,
-		Allowed: len(st.Learned), Blocked: len(st.Blocked), CooldownEnd: st.CooldownEnd, BreakerEnd: st.BreakerEnd,
-		LastError: st.LastError, LastOK: st.LastOK, Tier: st.Tier, Capability: k.Capability(), Provider: k.Provider(),
+		Name: st.Label, Hint: keyHint(k), HasSecret: st.HasSecret,
+		Blocked: len(st.Blocked), CooldownEnd: st.CooldownEnd, BreakerEnd: st.BreakerEnd,
+		LastError: st.LastError, LastOK: st.LastOK, Provider: k.Provider(),
 	}
 	switch {
 	case !row.HasSecret:
 		row.State = "no secret"
 	case now.Before(row.CooldownEnd) || now.Before(row.BreakerEnd):
 		row.State = "paused"
-	case row.Capability != "":
-		row.State = "ready"
-	case !row.Probed && k.ProviderType() == "kenari":
-		row.State = "unchecked"
 	default:
 		row.State = "ready"
 	}
@@ -269,12 +228,9 @@ func keyHint(k *upstream.Key) string {
 	return "…" + s[len(s)-4:]
 }
 
-func (h *Handler) keyRows(cl *config.Client, now time.Time) []keyRow {
+func (h *Handler) keyRows(_ *config.Client, now time.Time) []keyRow {
 	var out []keyRow
 	for _, k := range h.a.Pool.Keys() {
-		if k.ReadOnly() || !k.AllowsClient(cl.Name) {
-			continue
-		}
 		out = append(out, h.keyRow(k, now))
 	}
 	return out
@@ -361,25 +317,8 @@ func (h *Handler) alerts(snap *catalog.Snapshot, clients []clientRow, accts []up
 		}
 	}
 	for _, a := range accts {
-		if a.QuotaKey == "" && a.Plan != "" {
-			add("info", fmt.Sprintf("%s plan usage is estimated. Add its account key on the Providers page to read the real numbers.", a.Provider), "")
-		}
-		for name, w := range a.Windows {
-			switch {
-			case w.UsedFrac >= 0.97:
-				add("bad", fmt.Sprintf("%s plan %s budget is %.0f%% used; plan models are paused until it resets.", a.Provider, windowName(name), w.UsedFrac*100), "")
-			case w.UsedFrac >= 0.8:
-				add("warn", fmt.Sprintf("%s plan %s budget is %.0f%% used.", a.Provider, windowName(name), w.UsedFrac*100), "")
-			}
-		}
 		if a.Cooldown.After(now) {
-			add("warn", fmt.Sprintf("%s is rate limiting the account; requests wait or move to other models.", a.Provider), "")
-		}
-		if a.FreeBlocked.After(now) {
-			add("warn", fmt.Sprintf("%s: free models are paused (free quota used).", a.Provider), "")
-		}
-		if a.PlanBlocked.After(now) {
-			add("warn", fmt.Sprintf("%s reported the plan limit; plan models are paused for a few minutes.", a.Provider), "")
+			add("warn", fmt.Sprintf("%s is rate limiting requests; traffic waits or moves to other models.", a.Provider), "")
 		}
 	}
 	for _, sp := range h.a.SpendSpikes(now) {
@@ -603,17 +542,14 @@ func envName(provider, key string) string {
 
 // providerOption is one upstream provider as the panel lists it.
 type providerOption struct {
-	ID                   string                  `json:"id"`
-	Type                 string                  `json:"type"`
-	BaseURL              string                  `json:"base_url"`
-	Models               int                     `json:"models"`
-	Keys                 int                     `json:"keys"`
-	KeyRows              []keyRow                `json:"key_rows"`
-	AccountKeyConfigured bool                    `json:"account_key_configured"`
-	SupportsAccountKey   bool                    `json:"supports_account_key"`
-	Account              *upstream.AccountStatus `json:"account,omitempty"`
-	Usage24h             store.ProviderUsageRow  `json:"usage_24h"`
-	Usage30d             store.ProviderUsageRow  `json:"usage_30d"`
+	ID       string                 `json:"id"`
+	Type     string                 `json:"type"`
+	BaseURL  string                 `json:"base_url"`
+	Models   int                    `json:"models"`
+	Keys     int                    `json:"keys"`
+	KeyRows  []keyRow               `json:"key_rows"`
+	Usage24h store.ProviderUsageRow `json:"usage_24h"`
+	Usage30d store.ProviderUsageRow `json:"usage_30d"`
 }
 
 func (h *Handler) providerOptions(cfg *config.Config, now time.Time) []providerOption {
@@ -629,20 +565,6 @@ func (h *Handler) providerOptions(cfg *config.Config, now time.Time) []providerO
 	u24, _ := h.a.St.ProviderUsage(now.Add(-24*time.Hour), ids, bare)
 	u30, _ := h.a.St.ProviderUsage(now.Add(-30*24*time.Hour), ids, bare)
 
-	acctMap := map[string]upstream.AccountStatus{}
-	if snap := h.a.Cat.Snapshot(); snap != nil {
-		for _, a := range h.a.Pool.Accounts() {
-			st := a.Status(snap, now)
-			acctMap[st.Provider] = st
-		}
-	}
-	roKeys := map[string]bool{}
-	for _, k := range h.a.Pool.Keys() {
-		if k.ReadOnly() && k.Secret() != "" {
-			roKeys[k.Provider()] = true
-		}
-	}
-
 	var out []providerOption
 	idx := map[string]int{}
 	for _, pc := range list {
@@ -651,19 +573,11 @@ func (h *Handler) providerOptions(cfg *config.Config, now time.Time) []providerO
 		if krows == nil {
 			krows = []keyRow{}
 		}
-		_, supportsAcct := provider.Get(pc.Type).(provider.AccountPoller)
-		opt := providerOption{
+		out = append(out, providerOption{
 			ID: pc.ID, Type: pc.Type, BaseURL: pc.BaseURL, Keys: len(pc.Keys), KeyRows: krows,
-			AccountKeyConfigured: roKeys[pc.ID],
-			SupportsAccountKey:   supportsAcct,
-			Usage24h:             u24[pc.ID],
-			Usage30d:             u30[pc.ID],
-		}
-		if a, ok := acctMap[pc.ID]; ok {
-			ac := a
-			opt.Account = &ac
-		}
-		out = append(out, opt)
+			Usage24h: u24[pc.ID],
+			Usage30d: u30[pc.ID],
+		})
 	}
 	if snap := h.a.Cat.Snapshot(); snap != nil {
 		for _, m := range snap.Models {
@@ -677,12 +591,11 @@ func (h *Handler) providerOptions(cfg *config.Config, now time.Time) []providerO
 
 func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Provider   string `json:"provider"`
-		Capability string `json:"capability"`
-		Action     string `json:"action"` // add | remove | replace | rename
-		Name       string `json:"name"`
-		New        string `json:"new_name"`
-		Key        string `json:"key"`
+		Provider string `json:"provider"`
+		Action   string `json:"action"` // add | remove | replace | rename
+		Name     string `json:"name"`
+		New      string `json:"new_name"`
+		Key      string `json:"key"`
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
 		jerr(w, 400, "POST {provider, action, name, key}")
@@ -714,7 +627,7 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		env := envName(prov.ID, in.Name)
-		prov.Keys = append(prov.Keys, config.ProviderKey{Name: in.Name, KeyEnv: env, Capability: in.Capability})
+		prov.Keys = append(prov.Keys, config.ProviderKey{Name: in.Name, KeyEnv: env})
 		if err := config.Normalize(&next); err != nil {
 			jerr(w, 422, err.Error())
 			return
@@ -789,67 +702,14 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 	jok(w, map[string]any{"ok": true, "computed_at": h.a.Rt.Computed()})
 }
 
-// accountKeyEnv is the secret name of a provider's optional read-only account key.
-func accountKeyEnv(pc config.Provider) string {
-	if pc.AccountKeyEnv != "" {
-		return pc.AccountKeyEnv
-	}
-	return strings.Trim(nonEnv.ReplaceAllString(strings.ToUpper(pc.ID), "_"), "_") + "_ACCOUNT_KEY"
-}
-
-// accountKey stores or removes a provider's optional read-only account key.
-func (h *Handler) accountKey(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Key      string
-		Provider string
-	}
-	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
-		jerr(w, 400, "POST {key, provider}")
-		return
-	}
-	cfg := h.a.Cfg()
-	next := cloneConfig(cfg)
-	pc, ok := next.Provider(in.Provider)
-	if !ok {
-		jerr(w, 404, "no such provider")
-		return
-	}
-	env := accountKeyEnv(pc)
-	for i := range next.Providers {
-		if next.Providers[i].ID == pc.ID {
-			next.Providers[i].AccountKeyEnv = env
-		}
-	}
-	if k := strings.TrimSpace(in.Key); k != "" {
-		if err := config.SetSecret(next.Server.SecretsFile, env, k); err != nil {
-			jerr(w, 422, err.Error())
-			return
-		}
-	} else if err := config.DeleteSecret(next.Server.SecretsFile, env); err != nil {
-		jerr(w, 422, err.Error())
-		return
-	}
-	if err := h.a.Apply(&next); err != nil {
-		jerr(w, 422, err.Error())
-		return
-	}
-	jok(w, map[string]any{"ok": true})
-}
-
 // providers adds, edits and removes any configured provider.
 func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	if r.Method == http.MethodGet {
 		cfg := h.a.Cfg()
-		fx := cfg.Server.USDIDR
-		if snap := h.a.Cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
-			fx = snap.USDIDR
-		}
 		jok(w, map[string]any{
-			"providers":        h.providerOptions(cfg, now),
-			"types":            config.ProviderTypes,
-			"display_currency": cfg.Server.DisplayCurrency,
-			"usd_idr":          fx,
+			"providers": h.providerOptions(cfg, now),
+			"types":     config.ProviderTypes,
 		})
 		return
 	}
@@ -915,9 +775,6 @@ func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-		}
-		if env := next.Providers[idx].AccountKeyEnv; env != "" {
-			_ = config.DeleteSecret(next.Server.SecretsFile, env)
 		}
 		next.Providers = append(next.Providers[:idx:idx], next.Providers[idx+1:]...)
 	default:
@@ -1032,21 +889,15 @@ func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
 			History:      h.a.St.ModelEvents(cl.Name, n, 30),
 		})
 	}
-	fx := cfg.Server.USDIDR
-	if snap := h.a.Cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
-		fx = snap.USDIDR
-	}
 	jok(w, map[string]any{
-		"client":           clientView{Name: cl.Name, Enabled: cl.Enabled, Purpose: cl.Purpose, KeyHint: cl.KeyHint, Note: cl.Note},
-		"row":              row,
-		"names":            views,
-		"purposes":         purposeOptions(),
-		"presets":          presetOptions(),
-		"categories":       categoryOptions(),
-		"computed_at":      h.a.Rt.Computed(),
-		"routing":          cfg.Routing,
-		"display_currency": cfg.Server.DisplayCurrency,
-		"usd_idr":          fx,
+		"client":      clientView{Name: cl.Name, Enabled: cl.Enabled, Purpose: cl.Purpose, KeyHint: cl.KeyHint, Note: cl.Note},
+		"row":         row,
+		"names":       views,
+		"purposes":    purposeOptions(),
+		"presets":     presetOptions(),
+		"categories":  categoryOptions(),
+		"computed_at": h.a.Rt.Computed(),
+		"routing":     cfg.Routing,
 	})
 }
 
@@ -1220,7 +1071,7 @@ type catalogRow struct {
 	Modalities    string         `json:"modalities"`
 	ToolCall      bool           `json:"tool_call"`
 	Free          bool           `json:"free"`
-	Billing       string         `json:"billing"` // free | plan | balance
+	Billing       string         `json:"billing"` // free | paid
 	Callable      bool           `json:"callable"`
 	InUSD         float64        `json:"in_usd"`
 	OutUSD        float64        `json:"out_usd"`
@@ -1233,7 +1084,6 @@ type catalogRow struct {
 	PromoOff      float64        `json:"promo_off"`
 	PromoEnds     *time.Time     `json:"promo_ends,omitempty"`
 	SunsetAt      *time.Time     `json:"sunset_at,omitempty"`
-	Subscriber    bool           `json:"subscriber_only"`
 	Provider      string         `json:"provider"`
 	MixCostUSD    float64        `json:"mix_cost_usd"`
 	MixCostKnown  bool           `json:"mix_cost_known"`
@@ -1280,9 +1130,9 @@ func (h *Handler) catalogModels(w http.ResponseWriter, r *http.Request) {
 		}
 		row := catalogRow{
 			ID: id, Owner: m.Owner, Endpoint: m.Endpoint, Context: m.Context, Modalities: modalitiesOf(m),
-			ToolCall: m.ToolCall, Free: m.Free, Billing: rank.BillingBalance, Callable: cl == nil,
+			ToolCall: m.ToolCall, Free: m.Free, Billing: rank.BillingPaid, Callable: cl == nil,
 			InUSD: m.InUSD, OutUSD: m.OutUSD, CacheReadUSD: m.CachedUSD, CacheWriteUSD: m.CacheWriteUSD,
-			HasCacheWrite: m.CacheWriteUSD > 0, Lines: m.Lines, SunsetAt: m.SunsetAt, Subscriber: m.Subscriber,
+			HasCacheWrite: m.CacheWriteUSD > 0, Lines: m.Lines, SunsetAt: m.SunsetAt,
 			Reasoning: m.Reasoning, EffortLevels: m.EffortLevels, EffortToggle: m.EffortToggle,
 			EffortRefused: sortedLevels(refused[id]), Provider: providerOf(m),
 		}
@@ -1316,31 +1166,25 @@ func categoryOrEndpoint(category string, m *catalog.Model) string {
 	return m.Endpoint
 }
 
-// billingOf reports how this client pays for the model, and whether any of its
-// keys may call it at all.
-func (h *Handler) billingOf(cl *config.Client, m *catalog.Model, snap *catalog.Snapshot, now time.Time) (string, bool) {
+// billingOf reports whether a model is free or paid and whether a provider key can call it.
+func (h *Handler) billingOf(cl *config.Client, m *catalog.Model, _ *catalog.Snapshot, _ time.Time) (string, bool) {
 	if m.IsLocal() { // free, and needs no key (ADR 0033)
 		return rank.BillingFree, true
 	}
-	usable, plan := false, false
+	usable := false
 	for _, k := range h.a.Pool.ClientKeys(cl.Name) {
-		if !k.Offers(m) {
-			continue
-		}
-		usable = true
-		if !m.Free && k.Covered(m, snap, now) {
-			plan = true
+		if k.Offers(m) {
+			usable = true
+			break
 		}
 	}
-	switch {
-	case !usable:
-		return rank.BillingBalance, false
-	case m.Free:
+	if !usable {
+		return rank.BillingPaid, false
+	}
+	if m.Free {
 		return rank.BillingFree, true
-	case plan:
-		return rank.BillingPlan, true
 	}
-	return rank.BillingBalance, true
+	return rank.BillingPaid, true
 }
 
 // modalitiesOf is the short modality line the picker shows ("text+image").

@@ -7,27 +7,24 @@ import (
 	"time"
 
 	"github.com/axellageraldinc/xellter/internal/rank"
-	"github.com/axellageraldinc/xellter/internal/upstream"
 )
 
 // The Usage page drills down one level at a time: every client, then the
 // presets of one client, then the models of one preset. Every level is the same
 // shape, so the panel renders one table and one set of totals for all three.
 //
-// GET /admin/api/usage/drill?window=24h&client=&preset=
+// GET /api/usage/drill?window=24h&client=&name=
 //
 //	{
-//	  "window": "24h", "since": "...", "client": "", "preset": "",
-//	  "level": "client" | "preset" | "model",
+//	  "window": "24h", "since": "...", "client": "", "name": "",
+//	  "level": "client" | "name" | "model",
 //	  "totals": usageTotals,
-//	  "rows": [{ "key", "label", "client", "preset", "model", "billing", "billing_label",
-//	             "requests", "errors", "in_tok", "out_tok", "cached_tok", "rtk_saved", "cost_idr" }],
-//	  "calls": [{ "ts", "client", "preset", "model", "ok", "status", "in_tok", "out_tok",
-//	             "cached_tok", "rtk_saved", "cost_idr" }],   // newest 100 of this level
-//	  "compare": [{ "id", "found", "in_idr", "out_idr", "cached_idr" }],  // ?compare=a,b overrides usage.compare_models
-//	  "series": [UsageRow...],   // hourly buckets, for the chart
-//	  "search": { calls, ok, failed, retries, cost_idr, avg_ms, model, last_ts },  // X search, when there was any
-//	  "kenari": { ... }          // kenari's own plan windows and balance
+//	  "rows": [{ "key", "label", "client", "name", "model", "billing", "billing_label",
+//	             "requests", "errors", "in_tok", "out_tok", "cached_tok", "rtk_saved", "cost_usd" }],
+//	  "calls": [{ "ts", "client", "name", "model", "ok", "status", "in_tok", "out_tok",
+//	             "cached_tok", "rtk_saved", "cost_usd" }],   // newest 100 of this level
+//	  "compare": [{ "id", "found", "in_usd", "out_usd", "cached_usd" }],  // ?compare=a,b overrides usage.compare_models
+//	  "series": [UsageRow...]   // hourly buckets, for the chart
 //	}
 
 // usageTotals is the sum of the rows on one level.
@@ -105,15 +102,9 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 500, "cannot read the request log")
 		return
 	}
-	cfg := h.a.Cfg()
-	fx := cfg.Server.USDIDR
-	if snap := h.a.Cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
-		fx = snap.USDIDR
-	}
 	out := map[string]any{
 		"window": window, "since": since, "client": client, "preset": preset,
-		"series": series, "account_strip": h.accountStrip(now, since),
-		"display_currency": cfg.Server.DisplayCurrency, "usd_idr": fx,
+		"series": series,
 	}
 	// X search is a service, not a model: it gets its own summary beside the tables.
 	if sr, err := h.a.St.Search(since, client); err == nil && sr.Calls > 0 {
@@ -293,72 +284,10 @@ func (h *Handler) modelBilling(client, preset string) map[string]string {
 }
 
 func billingLabel(b string) string {
-	switch b {
-	case "free":
+	if b == "free" {
 		return "free"
-	case "plan":
-		return "plan"
-	case "balance", "payg", "":
-		return "balance"
 	}
-	return b
-}
-
-// accountStrip returns the plan windows and balance of the first provider
-// account that reports them (empty if no provider polls account data).
-func (h *Handler) accountStrip(now, since time.Time) map[string]any {
-	snap := h.a.Cat.Snapshot()
-	var acct *upstream.Account
-	var st upstream.AccountStatus
-	for _, a := range h.a.Pool.Accounts() {
-		s := a.Status(snap, now)
-		if s.Plan != "" || !s.BalanceAt.IsZero() {
-			acct, st = a, s
-			break
-		}
-	}
-	out := map[string]any{"configured": acct != nil}
-	if acct == nil {
-		return out
-	}
-	out["account"] = st
-	windows := make([]map[string]any, 0, len(st.Windows))
-	for name, w := range st.Windows {
-		windows = append(windows, map[string]any{
-			"name": name, "label": windowName(name), "used_usd": w.UsedUSD, "budget_usd": w.BudgetUSD,
-			"remaining_usd": w.RemainingUSD, "used_frac": w.UsedFrac, "resets_at": w.ResetsAt,
-		})
-	}
-	sort.Slice(windows, func(i, j int) bool {
-		return winRank(windows[i]["name"].(string)) < winRank(windows[j]["name"].(string))
-	})
-	out["windows"] = windows
-	if mv, err := h.a.St.BalanceMove(acct.Name, since); err == nil {
-		var keys []string
-		for _, k := range h.a.Pool.Keys() {
-			if k.Account() == acct {
-				keys = append(keys, k.Name)
-			}
-		}
-		payg, _ := h.a.St.PaygCost(keys, since)
-		out["balance_move"] = map[string]any{
-			"spent_usd": mv.Spent, "topped_up_usd": mv.ToppedUp, "samples": mv.Samples,
-			"covered_s": int(mv.Covered.Seconds()), "payg_catalog_usd": payg,
-		}
-	}
-	return out
-}
-
-func winRank(n string) int {
-	switch n {
-	case "five_hour", "5h":
-		return 0
-	case "week":
-		return 1
-	case "month":
-		return 2
-	}
-	return 9
+	return "paid"
 }
 
 // ---- sessions ----

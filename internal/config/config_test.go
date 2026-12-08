@@ -82,7 +82,6 @@ func TestValidationCatchesMistakes(t *testing.T) {
 		"bad optimization":          "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: cheapestest}\n",
 		"model listed twice":        "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced, models: [a, a]}\n",
 		"empty model id":            "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced, models: ['  ']}\n",
-		"bad account key env":       "kenari: {account_key_env: not-an-env}\n",
 		"top_models out of range":   "routing: {top_models: 51}\n",
 	}
 	for name, y := range cases {
@@ -382,19 +381,6 @@ func TestClientsMoveToTheStoreAndOutOfTheFile(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("history entry lacks the previous clients")
-	}
-}
-
-func TestLegacyKenariMigration(t *testing.T) {
-	c, err := Parse([]byte("kenari:\n  base_url: https://kenari.id\n  account_key_env: KENARI_ACCOUNT_KEY\nalerts:\n  spend_spike_min_idr: 35000\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(c.Providers) != 1 || c.Providers[0].ID != "kenari" || c.Providers[0].Type != "kenari" || !c.Providers[0].BareIDs {
-		t.Fatalf("expected migrated kenari provider: %+v", c.Providers)
-	}
-	if c.Alerts.SpikeMinUSD != 2.0 {
-		t.Fatalf("expected migrated spike_min_usd=2.0, got %v", c.Alerts.SpikeMinUSD)
 	}
 }
 

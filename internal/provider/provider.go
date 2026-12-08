@@ -106,7 +106,7 @@ func SupportsProtocol(m *catalog.Model, proto Protocol) bool {
 		if p == want {
 			return true
 		}
-		// Legacy / kenari protocol aliases.
+		// Common shorthand protocol aliases.
 		switch proto {
 		case ProtoOpenAIChat:
 			if p == "openai" || p == "openai-chat" || p == "chat" {
@@ -131,15 +131,11 @@ func SupportsProtocol(m *catalog.Model, proto Protocol) bool {
 
 // Conn holds the connection parameters passed to a provider adapter.
 type Conn struct {
-	ID         string
-	Type       string
-	BaseURL    string
-	UserAgent  string
-	APIKey     string  // any model key for this provider (used by adapters whose /models endpoint needs auth)
-	AccountKey string  // optional read-only account key (e.g. kenari)
-	Currency   string  // "" = adapter default
-	USDPerUnit float64 // optional explicit FX override
-	USDIDR     float64 // fallback IDR-per-USD rate (default catalog.DefaultUSDIDR)
+	ID        string
+	Type      string
+	BaseURL   string
+	UserAgent string
+	APIKey    string // any model key for this provider (used by adapters whose /models endpoint needs auth)
 }
 
 // ErrorKind classifies an upstream HTTP error for retry/cooldown/eviction decisions.
@@ -160,31 +156,11 @@ const (
 
 // ErrorAction tells upstream.Pool and proxy.Server how to react to an upstream error.
 type ErrorAction struct {
-	Kind          ErrorKind
-	Cooldown      time.Duration
-	Retriable     bool
-	Evict         bool
-	AllowedModels []string // populated by providers that report allowed models on 400 (e.g. kenari)
-	Detail        string
-}
-
-// PlanWindow is one subscription budget window reported by an AccountPoller, in USD.
-type PlanWindow struct {
-	BudgetUSD    float64
-	UsedUSD      float64
-	RemainingUSD float64
-	UsedFrac     float64
-	ResetsAt     time.Time
-}
-
-// AccountSnapshot is optional account-level balance and plan state reported by an AccountPoller.
-type AccountSnapshot struct {
-	HasBalance bool
-	BalanceUSD float64
-	PlanName   string
-	FiveHour   PlanWindow
-	Week       PlanWindow
-	Month      PlanWindow
+	Kind      ErrorKind
+	Cooldown  time.Duration
+	Retriable bool
+	Evict     bool
+	Detail    string
 }
 
 // Adapter is the contract every provider type implements.
@@ -197,18 +173,6 @@ type Adapter interface {
 	// inPath is the incoming request path (e.g. /v1/chat/completions or /v1beta/models/x:generateContent).
 	PrepareRequest(req *http.Request, conn Conn, secret, inPath, wireModel string)
 	ClassifyError(status int, body []byte, hdr http.Header) ErrorAction
-}
-
-// AccountPoller is an optional capability for providers that expose account
-// balance and/or subscription quota endpoints (e.g. kenari, openrouter).
-type AccountPoller interface {
-	PollAccount(ctx context.Context, hc *http.Client, conn Conn) (*AccountSnapshot, error)
-}
-
-// KeyProber is an optional capability for providers whose keys carry server-side
-// model allow-lists that can be discovered by probing (e.g. kenari).
-type KeyProber interface {
-	ProbeKey(ctx context.Context, hc *http.Client, conn Conn, secret string) (allowed []string, restricted bool, err error)
 }
 
 var registry = map[string]Adapter{}
@@ -233,7 +197,7 @@ func Has(typ string) bool {
 
 // Types returns all supported provider types in display order.
 func Types() []string {
-	return []string{"openai", "openrouter", "anthropic", "gemini", "typesafe", "kenari"}
+	return []string{"openai", "openrouter", "anthropic", "gemini", "typesafe"}
 }
 
 // DefaultBaseURL returns the default base URL for a provider type.

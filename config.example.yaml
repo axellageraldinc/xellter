@@ -6,9 +6,8 @@ server:
   data_dir: data                  # SQLite, catalog cache, secrets, config history (relative to this file)
   admin_hosts: [localhost, 127.0.0.1, my-host.my-tailnet.ts.net]
   trusted_proxy: true             # honour X-Forwarded-For/Proto from the proxy in front
-  display_currency: USD           # USD (default) or IDR
 
-# Upstream providers. Supported types: openai, openrouter, anthropic, gemini, typesafe, kenari.
+# Upstream providers. Supported types: openai, openrouter, anthropic, gemini, typesafe.
 # Keys live under providers and are shared across all clients.
 # Secret values are stored in data/secrets.env, never in this file.
 providers:

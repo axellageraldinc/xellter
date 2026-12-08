@@ -1,24 +1,9 @@
-import { Badge, type BadgeTone } from '@/components/ui/badge'
+import { Badge } from '@/components/ui/badge'
 
 /**
- * BillingBadge is the one place a billing class is shown.
- *
- * The three classes are what the owner pays with, not what the model is:
- *
- * - **free** — the model costs nothing.
- * - **plan** — the model is covered by a subscription plan.
- * - **payg** — the model is paid for out of the balance, model by model.
- *
- * The wording comes from the request log (`free`, `plan`, `payg`); the router
- * calls the last one `balance`, so both are understood here.
+ * BillingBadge marks free ($0 / local) models with a subtle green badge.
+ * Paid models carry no billing badge (their USD price is shown directly).
  */
-const LABELS: Record<string, { text: string; tone: BadgeTone }> = {
-  free: { text: 'free', tone: 'success' },
-  plan: { text: 'plan', tone: 'primary' },
-  payg: { text: 'payg', tone: 'danger' },
-  balance: { text: 'payg', tone: 'danger' },
-}
-
 export function BillingBadge({
   billing,
   className,
@@ -28,12 +13,10 @@ export function BillingBadge({
   className?: string
   title?: string
 }) {
-  if (!billing) return null
-  const spec = LABELS[billing.toLowerCase()]
-  if (!spec) return null
+  if (!billing || billing.toLowerCase() !== 'free') return null
   return (
-    <Badge tone={spec.tone} className={className} title={title}>
-      {spec.text}
+    <Badge tone="success" className={className} title={title}>
+      free
     </Badge>
   )
 }

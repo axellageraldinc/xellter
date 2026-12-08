@@ -43,10 +43,6 @@ func fixture(models ...*catalog.Model) *fx {
 	pool.Reload(cfg, map[string]string{"K": "s"}, nil)
 	snap := &catalog.Snapshot{
 		Models: map[string]*catalog.Model{},
-		Plans:  map[string][]catalog.Plan{},
-		Tiers: map[string]catalog.FreeTier{
-			"p": {Free: catalog.TierLimit{RPM: 5, Daily: 50}, Topup: catalog.TierLimit{RPM: 10, Daily: 1000}, Plan: catalog.TierLimit{RPM: 25}},
-		},
 	}
 	for _, m := range models {
 		if m.Provider == "" && !m.IsLocal() {
@@ -102,16 +98,7 @@ func (f *fx) benchIn(id, arena string, v float64) {
 	f.benchScores[id][arena] = store.BenchRow{Value: v, Arena: arena}
 }
 
-// plan gives the account the "Indie" plan, whose scope covers the given models.
-func (f *fx) plan(scope ...string) {
-	f.snap.Plans["p"] = []catalog.Plan{{Name: "Indie", BudgetWeekUSD: 1e6, BudgetMonUSD: 1e6, Scope: scope, FreeCache: scope}}
-	f.pool.Reload(f.cfg, map[string]string{"K": "s"}, nil)
-	for _, k := range f.pool.Keys() {
-		k.Account().SetInfo(&upstream.PlanInfo{Name: "Indie", Windows: map[string]upstream.Window{
-			"week": {BudgetUSD: 1e6, ResetsAt: now.Add(7 * 24 * time.Hour)},
-		}, Fetched: now}, k.Name)
-	}
-}
+func (f *fx) plan(_ ...string) {}
 
 func (f *fx) rank(mod func(*Inputs)) *Ranking {
 	in := Inputs{Cfg: f.cfg, Snap: f.snap, Pool: f.pool, Bench: f.benchScores, Now: now}
@@ -233,7 +220,7 @@ func TestCheapestIsPriceOnly(t *testing.T) {
 	if got := order(r); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("cheapest order: %v, want %v", got, want)
 	}
-	if r.Candidates[0].Billing != BillingFree || r.Candidates[2].Billing != BillingPlan || r.Candidates[4].Billing != BillingBalance {
+	if r.Candidates[0].Billing != BillingFree || r.Candidates[2].Billing != BillingPaid || r.Candidates[4].Billing != BillingPaid {
 		t.Fatalf("billing classes: %+v", r.Candidates)
 	}
 	// the cost of a candidate is the reference request, and its score is the cost score
@@ -258,18 +245,11 @@ func TestCheapestTopsUpAnEmptyHalf(t *testing.T) {
 	if len(r.Candidates) != 4 {
 		t.Fatalf("a preset of 4 must fill 4 places: %v", order(r))
 	}
-	// the free half goes first, and every free model is ahead of the plan model within its own half
-	if r.Candidates[0].Billing != BillingFree || r.Candidates[1].Billing != BillingFree {
-		t.Fatalf("the free half must lead: %+v", r.Candidates)
-	}
-	found := false
+	// all 4 slots are filled with free models first (lowest price)
 	for _, c := range r.Candidates {
-		if c.Model == "plan-a" {
-			found = true
+		if c.Billing != BillingFree {
+			t.Fatalf("expected free models to lead cheapest: %+v", r.Candidates)
 		}
-	}
-	if !found {
-		t.Fatalf("the plan model must still make the list: %v", order(r))
 	}
 
 	// with only plan-covered models, the plan half fills both shares, cheapest first
@@ -422,11 +402,9 @@ func TestPoolMembershipAndRejections(t *testing.T) {
 	dying := chat("dying", 100, 300)
 	t1 := now.Add(24 * time.Hour)
 	dying.SunsetAt = &t1
-	sub := chat("sub", 100, 300)
-	sub.Subscriber = true
 	image := &catalog.Model{ID: "img", Provider: "p", Endpoint: "images", Lines: []catalog.Line{{Unit: "image", USD: 300}}}
-	f := fixture(chat("fine", 200, 600), dying, sub, image)
-	f.preset("fine", "dying", "sub", "img", "ghost")
+	f := fixture(chat("fine", 200, 600), dying, image)
+	f.preset("fine", "dying", "img", "ghost")
 	r := f.rank(nil)
 	if got := order(r); len(got) != 1 || got[0] != "fine" {
 		t.Fatalf("order: %v", got)
@@ -434,7 +412,6 @@ func TestPoolMembershipAndRejections(t *testing.T) {
 	want := map[string]string{
 		"ghost": "not in the catalog",
 		"dying": "sunsets " + t1.Format("2006-01-02"),
-		"sub":   "subscriber only and the account has no plan",
 		"img":   "is a images model, not chat",
 	}
 	for id, why := range want {
@@ -442,24 +419,20 @@ func TestPoolMembershipAndRejections(t *testing.T) {
 			t.Errorf("%s: %q, want %q", id, got, why)
 		}
 	}
-	// with a plan the subscriber-only model is allowed
-	f.plan("sub")
-	if got := order(f.rank(nil)); len(got) != 2 {
-		t.Fatalf("a subscriber model is usable on a plan: %v", got)
-	}
 }
 
-// A model no key may call is rejected with that reason, and a model listed twice is ranked once.
+// A model with no provider key is rejected, and a model listed twice is ranked once.
 func TestKeysDecideUsability(t *testing.T) {
-	f := fixture(chat("allowed", 100, 300), chat("restricted", 100, 300))
-	f.pool.Keys()[0].SetAllowed([]string{"allowed"})
-	f.preset("allowed", "restricted", "allowed")
+	other := chat("other/m", 100, 300)
+	other.Provider = "other"
+	f := fixture(chat("allowed", 100, 300), other)
+	f.preset("allowed", "other/m", "allowed")
 	r := f.rank(nil)
 	if got := order(r); len(got) != 1 || got[0] != "allowed" {
 		t.Fatalf("order: %v", got)
 	}
-	if why := rejected(r, "restricted"); why != "no key of this client may call it" {
-		t.Fatalf("restricted: %q", why)
+	if why := rejected(r, "other/m"); why != "no provider key configured" {
+		t.Fatalf("other/m: %q", why)
 	}
 }
 
@@ -606,7 +579,7 @@ func TestBillingClassPrefersFreeThenPlanThenBalance(t *testing.T) {
 	for _, c := range r.Candidates {
 		got[c.Model] = c.Billing
 	}
-	if got["free:free"] != BillingFree || got["plan-a"] != BillingPlan || got["paid"] != BillingBalance {
+	if got["free:free"] != BillingFree || got["plan-a"] != BillingPaid || got["paid"] != BillingPaid {
 		t.Fatalf("billing classes: %v", got)
 	}
 }

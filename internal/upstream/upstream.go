@@ -1,5 +1,5 @@
-// Package upstream models provider-owned API keys and per-provider accounts:
-// cooldowns, circuit breakers, allow-lists, and optional account-wide limits.
+// Package upstream models provider-owned API keys and per-provider cooldowns:
+// rate-limit backoff, circuit breakers, and per-model blocklists.
 // Provider-specific error classification is delegated to internal/provider.
 package upstream
 
@@ -20,7 +20,7 @@ import (
 
 // Key is one upstream API key owned by a Provider.
 type Key struct {
-	Name string // unique id: "<provider>/<key name>", or "account/<provider>" for a read-only account key
+	Name string // unique id: "<provider>/<key name>"
 
 	mu           sync.Mutex
 	label        string // key name inside its provider
@@ -30,15 +30,11 @@ type Key struct {
 	cfg          config.ProviderKey
 	acct         *Account
 	local        bool
-	readOnly     bool
-	capable      string
 	cooldown     time.Time
 	fails        int
 	breaker      time.Time
 	blocked      map[string]time.Time // model -> until
 	blockN       map[string]int
-	learned      map[string]struct{} // optional probed/learned model allow-list; nil = unrestricted
-	probed       bool
 	lastErr      string
 	lastOK       time.Time
 }
@@ -69,29 +65,20 @@ func NewPool() *Pool {
 }
 
 // Reload applies a new config; state of keys and accounts with unchanged names
-// is preserved. st may be nil (tests).
-func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, st *store.Store) {
+// is preserved. st may be nil.
+func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, _ *store.Store) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	type entry struct {
 		id, providerID, providerType string
 		k                            config.ProviderKey
-		readOnly                     bool
 	}
 	var entries []entry
 	for _, pc := range cfg.ProviderList() {
 		for _, k := range pc.Keys {
 			entries = append(entries, entry{
-				id: pc.ID + "/" + k.Name, providerID: pc.ID, providerType: pc.Type,
-				k: k, readOnly: false,
-			})
-		}
-		if env := pc.AccountKeyEnv; env != "" && secrets[env] != "" {
-			id := "account/" + pc.ID
-			entries = append(entries, entry{
-				id: id, providerID: pc.ID, providerType: pc.Type,
-				k: config.ProviderKey{Name: id, KeyEnv: env}, readOnly: true,
+				id: pc.ID + "/" + k.Name, providerID: pc.ID, providerType: pc.Type, k: k,
 			})
 		}
 	}
@@ -99,7 +86,6 @@ func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, st *store.S
 	next := make([]*Key, 0, len(entries))
 	by := map[string]*Key{}
 	accts := map[string]*Account{}
-	now := time.Now()
 	for _, pc := range cfg.ProviderList() {
 		a := p.accts[pc.ID]
 		if a == nil {
@@ -110,8 +96,7 @@ func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, st *store.S
 
 	for _, e := range entries {
 		k := p.by[e.id]
-		isNew := k == nil
-		if isNew {
+		if k == nil {
 			k = &Key{Name: e.id, blocked: map[string]time.Time{}, blockN: map[string]int{}}
 		}
 		a := accts[e.providerID]
@@ -119,33 +104,16 @@ func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, st *store.S
 			a = &Account{Name: e.providerID, Provider: e.providerID}
 			accts[e.providerID] = a
 		}
-		if isNew && st != nil {
-			var free, rpm []int64
-			var spend []store.TimedCost
-			if t, err := st.FreeTimes(e.id, startOfUTCDay(now)); err == nil {
-				free = t
-			}
-			if t, err := st.AllTimes(e.id, now.Add(-time.Minute)); err == nil {
-				rpm = t
-			}
-			if sp, err := st.PlanSpend(e.id, now.Add(-30*24*time.Hour)); err == nil {
-				spend = sp
-			}
-			a.mu.Lock()
-			a.free = append(a.free, free...)
-			a.rpm = append(a.rpm, rpm...)
-			a.spend = append(a.spend, spend...)
-			a.mu.Unlock()
-		}
 		k.mu.Lock()
-		k.cfg = e.k
+		k.label = e.k.Name
 		k.providerID = e.providerID
 		k.providerType = e.providerType
-		k.secret = secrets[e.k.KeyEnv]
+		k.cfg = e.k
 		k.acct = a
-		k.label = e.k.Name
-		k.readOnly = e.readOnly
-		k.capable = e.k.Capability
+		if s := secrets[e.k.KeyEnv]; s != k.secret {
+			k.secret = s
+			k.cooldown, k.breaker, k.fails = time.Time{}, time.Time{}, 0
+		}
 		k.mu.Unlock()
 		next = append(next, k)
 		by[e.id] = k
@@ -153,59 +121,34 @@ func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, st *store.S
 	p.keys, p.by, p.accts = next, by, accts
 }
 
-// ClientKeys returns all model keys (non-readOnly, no special capability) that
-// client is allowed to use (either shared across all clients or explicitly scoped to client).
-func (p *Pool) ClientKeys(client string) []*Key {
+// ClientKeys returns all keys available to a client (all configured provider keys).
+func (p *Pool) ClientKeys(_ string) []*Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	var out []*Key
-	for _, k := range p.keys {
-		if k.ReadOnly() || k.Capability() != "" {
-			continue
-		}
-		if client == "" || k.AllowsClient(client) {
-			out = append(out, k)
-		}
-	}
+	out := make([]*Key, len(p.keys))
+	copy(out, p.keys)
 	return out
 }
 
-// ClientCapabilityKeys returns the keys dedicated to capability that client may use.
-func (p *Pool) ClientCapabilityKeys(client, capability string) []*Key {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	var out []*Key
-	for _, k := range p.keys {
-		if k.ReadOnly() || k.Capability() != capability {
-			continue
-		}
-		if client == "" || k.AllowsClient(client) {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
-// ProviderKeys returns all non-readOnly keys belonging to providerID.
+// ProviderKeys returns all keys belonging to providerID.
 func (p *Pool) ProviderKeys(providerID string) []*Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var out []*Key
 	for _, k := range p.keys {
-		if !k.ReadOnly() && k.Provider() == providerID {
+		if k.Provider() == providerID {
 			out = append(out, k)
 		}
 	}
 	return out
 }
 
-// AnySecretFor returns the first non-empty secret of a model key for providerID.
-// Used by catalog adapters (e.g. OpenAI, Anthropic, Gemini) whose /models endpoint needs auth.
+// AnySecretFor returns the first non-empty API key secret configured for providerID.
 func (p *Pool) AnySecretFor(providerID string) string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	for _, k := range p.keys {
-		if !k.ReadOnly() && k.Capability() == "" && k.Provider() == providerID {
+		if k.Provider() == providerID {
 			if s := k.Secret(); s != "" {
 				return s
 			}
@@ -214,51 +157,43 @@ func (p *Pool) AnySecretFor(providerID string) string {
 	return ""
 }
 
-// AccountKeyFor returns the read-only account key secret for providerID, if configured.
-func (p *Pool) AccountKeyFor(providerID string) string {
+// KeysFor returns all keys that belong to the model's provider.
+func (p *Pool) KeysFor(_ string, m *catalog.Model) []*Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	for _, k := range p.keys {
-		if k.ReadOnly() && k.Provider() == providerID {
-			return k.Secret()
-		}
-	}
-	return ""
-}
-
-// KeysFor returns the keys usable by client for model m's provider.
-func (p *Pool) KeysFor(client string, m *catalog.Model) []*Key {
 	var out []*Key
-	for _, k := range p.ClientKeys(client) {
-		if k.Provider() == m.ProviderID() {
+	for _, k := range p.keys {
+		if k.Offers(m) {
 			out = append(out, k)
 		}
 	}
 	return out
 }
 
-// Keys returns all current keys.
+// Keys returns all keys in config order.
 func (p *Pool) Keys() []*Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return append([]*Key(nil), p.keys...)
+	out := make([]*Key, len(p.keys))
+	copy(out, p.keys)
+	return out
 }
 
-// Get returns a key by unique name.
+// Get returns a key by name.
 func (p *Pool) Get(name string) *Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.by[name]
 }
 
-// Account returns the account for providerID, or nil.
+// Account returns the Account for providerID, if any.
 func (p *Pool) Account(providerID string) *Account {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.accts[providerID]
 }
 
-// Accounts returns the current accounts sorted by provider ID.
+// Accounts returns all provider accounts sorted by provider ID.
 func (p *Pool) Accounts() []*Account {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -266,11 +201,11 @@ func (p *Pool) Accounts() []*Account {
 	for _, a := range p.accts {
 		out = append(out, a)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
 	return out
 }
 
-// Next returns a monotonically increasing counter for round-robin rotation.
+// Next returns a monotonic counter for round-robin across keys.
 func (p *Pool) Next() uint64 { return p.rr.Add(1) }
 
 // Provider returns the provider ID this key belongs to.
@@ -280,35 +215,26 @@ func (k *Key) Provider() string {
 	return k.providerID
 }
 
-// ProviderType returns the provider adapter type (openai, anthropic, kenari, ...).
+// ProviderType returns the provider adapter type (openai, openrouter, anthropic, gemini, typesafe).
 func (k *Key) ProviderType() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.providerType
 }
 
-// AllowsClient reports whether clientName is allowed to use this key.
-func (k *Key) AllowsClient(clientName string) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.cfg.AllowsClient(clientName)
-}
-
-// Offers reports whether the key can be used for model m.
+// Offers reports whether this key belongs to m's provider.
 func (k *Key) Offers(m *catalog.Model) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.secret != "" && k.providerID == m.ProviderID() && k.allowed(m.WireID())
+	return m != nil && !m.IsLocal() && k.Provider() == m.ProviderID()
 }
 
-// Secret returns the API key value.
+// Secret returns the current API key value.
 func (k *Key) Secret() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.secret
 }
 
-// Label returns the key's short name inside its provider.
+// Label returns the short key name inside its provider.
 func (k *Key) Label() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -322,20 +248,6 @@ func (k *Key) Config() config.ProviderKey {
 	return k.cfg
 }
 
-// ReadOnly reports whether the key is a read-only account polling key.
-func (k *Key) ReadOnly() bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.readOnly
-}
-
-// Capability reports the special service this key is dedicated to ("" = model key).
-func (k *Key) Capability() string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.capable
-}
-
 // Account returns the key's provider account.
 func (k *Key) Account() *Account {
 	k.mu.Lock()
@@ -343,195 +255,80 @@ func (k *Key) Account() *Account {
 	return k.acct
 }
 
-func prune(ts []int64, cut int64) []int64 {
-	i := 0
-	for i < len(ts) && ts[i] < cut {
-		i++
-	}
-	return ts[i:]
-}
-
-// AllowedModel reports whether the learned allow-list permits model id.
-func (k *Key) AllowedModel(id string) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.allowed(id)
-}
-
-func (k *Key) allowed(id string) bool {
-	if k.learned != nil {
-		_, ok := k.learned[id]
-		return ok
-	}
-	return true
-}
-
-// Covered reports whether model m is billed to the account's plan right now.
-func (k *Key) Covered(m *catalog.Model, snap *catalog.Snapshot, now time.Time) bool {
-	a := k.Account()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.covered(m, snap, now)
-}
-
-// FreeCache reports whether cache tokens of m are free on the account's plan.
-func (k *Key) FreeCache(m *catalog.Model, snap *catalog.Snapshot, now time.Time) bool {
-	a := k.Account()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.covered(m, snap, now) {
-		return false
-	}
-	pl := snap.Plan(a.Provider, a.planName(now))
-	return pl != nil && (config.MatchAny(pl.FreeCache, m.ID) || config.MatchAny(pl.FreeCache, m.WireID()))
-}
-
-// Reason codes returned by Check.
-const (
-	OK            = ""
-	Disabled      = "disabled"
-	NoSecret      = "no secret"
-	Cooldown      = "cooldown"
-	BreakerOpen   = "breaker open"
-	NotAllowed    = "model not allowed on key"
-	WrongProvider = "key belongs to another provider"
-	Blocked       = "model blocked (recent errors)"
-	PlanLimit     = "plan limit reached"
-	NoBalance     = "no balance"
-	RPMLimit      = "rpm limit"
-	DailyLimit    = "daily free quota used"
-)
-
-// Check reports why the key cannot take a request for m right now.
-func (k *Key) Check(m *catalog.Model, snap *catalog.Snapshot, now time.Time) string {
+// Check returns "" if this key can serve m right now, or a short reason why not.
+func (k *Key) Check(m *catalog.Model, _ *catalog.Snapshot, now time.Time) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.local {
-		return OK
+		return ""
 	}
-	if r := k.check(m, now); r != OK {
-		return r
-	}
-	a := k.acct
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.check(m, snap, now)
+	return k.check(m, now)
 }
 
-// State reports whether the key itself is usable at all.
+// State reports whether the key itself is usable right now, independent of any model.
 func (k *Key) State(now time.Time) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	switch {
-	case k.secret == "":
-		return NoSecret
-	case now.Before(k.cooldown):
-		return Cooldown
-	case now.Before(k.breaker):
-		return BreakerOpen
+	if k.secret == "" {
+		return "no secret"
+	}
+	if now.Before(k.breaker) {
+		return "circuit open"
+	}
+	if now.Before(k.cooldown) {
+		return "cooldown"
+	}
+	k.acct.mu.Lock()
+	cd := k.acct.cooldown
+	k.acct.mu.Unlock()
+	if now.Before(cd) {
+		return "provider rate limited"
+	}
+	return ""
+}
+
+func (k *Key) check(m *catalog.Model, now time.Time) string {
+	if k.secret == "" {
+		return "missing secret " + k.cfg.KeyEnv
+	}
+	if now.Before(k.breaker) {
+		return "circuit open"
+	}
+	if now.Before(k.cooldown) {
+		return "key cooldown"
+	}
+	if until, ok := k.blocked[m.ID]; ok && now.Before(until) {
+		return "model temporarily blocked on key"
 	}
 	a := k.acct
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if now.Before(a.cooldown) {
-		return Cooldown
+		return "provider rate limited"
 	}
-	return OK
+	if !m.Free && now.Before(a.balanceEmpty) {
+		return "insufficient balance"
+	}
+	return ""
 }
 
-func (k *Key) check(m *catalog.Model, now time.Time) string {
-	switch {
-	case k.secret == "":
-		return NoSecret
-	case now.Before(k.cooldown):
-		return Cooldown
-	case now.Before(k.breaker):
-		return BreakerOpen
-	}
-	if m == nil {
-		return OK
-	}
-	if k.providerID != m.ProviderID() {
-		return WrongProvider
-	}
-	if !k.allowed(m.WireID()) {
-		return NotAllowed
-	}
-	if until, ok := k.blocked[m.ID]; ok && now.Before(until) {
-		return Blocked
-	}
-	return OK
-}
-
-// Reserve checks and, if usable, counts the request against account limits.
+// Reserve atomically checks whether the key can serve m right now.
 func (k *Key) Reserve(m *catalog.Model, snap *catalog.Snapshot, now time.Time) string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.local {
-		return OK
-	}
-	if r := k.check(m, now); r != OK {
-		return r
-	}
-	a := k.acct
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if r := a.check(m, snap, now); r != OK {
-		return r
-	}
-	a.reserve(m, now)
-	return OK
+	return k.Check(m, snap, now)
 }
 
-// RecordSpend adds plan-billed catalog cost (in USD) to the account's estimate.
-func (k *Key) RecordSpend(ts time.Time, costUSD float64) {
-	a := k.Account()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.spend = append(a.spend, store.TimedCost{TS: ts.UnixMilli(), Cost: costUSD})
-	cut := ts.Add(-31 * 24 * time.Hour).UnixMilli()
-	i := 0
-	for i < len(a.spend) && a.spend[i].TS < cut {
-		i++
-	}
-	a.spend = a.spend[i:]
-}
-
-// SetAllowed replaces the learned allow-list (nil = unrestricted).
-func (k *Key) SetAllowed(models []string) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.probed = true
-	if models == nil {
-		k.learned = nil
-		return
-	}
-	k.learned = make(map[string]struct{}, len(models))
-	for _, m := range models {
-		k.learned[m] = struct{}{}
-	}
-}
-
-// Probed reports whether the key's model access has been determined.
-func (k *Key) Probed() bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.probed
-}
-
-// Success clears failure state for the key and (key, model).
+// Success records a completed upstream call.
 func (k *Key) Success(model string, now time.Time) {
 	k.mu.Lock()
+	defer k.mu.Unlock()
 	k.fails = 0
 	k.lastOK = now
 	k.lastErr = ""
-	delete(k.blockN, model)
 	delete(k.blocked, model)
-	a := k.acct
-	k.mu.Unlock()
-	a.mu.Lock()
-	a.blockN = 0
-	a.mu.Unlock()
+	delete(k.blockN, model)
+	k.acct.mu.Lock()
+	k.acct.blockN = 0
+	k.acct.mu.Unlock()
 }
 
 func backoff(base, max time.Duration, n int) time.Duration {
@@ -593,25 +390,6 @@ func (k *Key) Failure(model string, status int, body []byte, retryAfter time.Dur
 	k.lastErr = trim(act.Detail)
 
 	switch act.Kind {
-	case provider.ErrPlanLimit:
-		a.mu.Lock()
-		a.planBlocked = now.Add(5 * time.Minute)
-		a.mu.Unlock()
-		return Verdict{true, "plan limit reached", 0}
-	case provider.ErrFreeQuotaDaily:
-		a.mu.Lock()
-		a.freeDailyUntil = startOfUTCDay(now).Add(24 * time.Hour)
-		a.mu.Unlock()
-		return Verdict{true, "free daily quota used (resets 00:00 UTC)", 0}
-	case provider.ErrFreeQuotaRPM:
-		d := retryAfter
-		if d <= 0 {
-			d = 60 * time.Second
-		}
-		a.mu.Lock()
-		a.freeRPMUntil = now.Add(d)
-		a.mu.Unlock()
-		return Verdict{true, "free quota per minute", d}
 	case provider.ErrRateLimitAcct:
 		d := retryAfter
 		a.mu.Lock()
@@ -645,13 +423,6 @@ func (k *Key) Failure(model string, status int, body []byte, retryAfter time.Dur
 		k.fails++
 		return Verdict{true, "key rejected", 0}
 	case provider.ErrModelNotAllowed:
-		if len(act.AllowedModels) > 0 {
-			k.learned = make(map[string]struct{}, len(act.AllowedModels))
-			for _, id := range act.AllowedModels {
-				k.learned[id] = struct{}{}
-			}
-			return Verdict{true, "model not allowed for key (learned allow list)", 0}
-		}
 		blockModel(10 * time.Minute)
 		return Verdict{true, "model unavailable on key", 0}
 	case provider.ErrTransient:
@@ -672,62 +443,48 @@ func (k *Key) Failure(model string, status int, body []byte, retryAfter time.Dur
 
 func trim(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > 200 {
-		s = s[:200]
+	if len(s) > 160 {
+		return s[:160] + "..."
 	}
 	return s
 }
 
 // Status is the dashboard view of a key.
 type Status struct {
-	Name         string    `json:"name"`
-	Label        string    `json:"label"`
-	Provider     string    `json:"provider"`
-	Capability   string    `json:"capability,omitempty"`
-	Account      string    `json:"account"`
-	Tier         string    `json:"tier"`
-	HasSecret    bool      `json:"has_secret"`
-	CooldownEnd  time.Time `json:"cooldown_until"`
-	BreakerEnd   time.Time `json:"breaker_until"`
-	Blocked      []string  `json:"blocked_models"`
-	Learned      []string  `json:"learned_allow"`
-	LastError    string    `json:"last_error"`
-	LastOK       time.Time `json:"last_ok"`
-	Unrestricted bool      `json:"unrestricted"`
+	Name        string    `json:"name"`
+	Label       string    `json:"label"`
+	Provider    string    `json:"provider"`
+	HasSecret   bool      `json:"has_secret"`
+	CooldownEnd time.Time `json:"cooldown_until"`
+	BreakerEnd  time.Time `json:"breaker_until"`
+	Blocked     []string  `json:"blocked_models"`
+	LastError   string    `json:"last_error"`
+	LastOK      time.Time `json:"last_ok"`
 }
 
 // Status snapshots the key for display.
 func (k *Key) Status(now time.Time) Status {
 	k.mu.Lock()
-	a := k.acct
 	st := Status{
 		Name: k.Name, Label: k.label, Provider: k.providerID,
-		Capability: k.capable,
-		Account:    a.Name, Tier: a.tier(now), HasSecret: k.secret != "",
-		CooldownEnd: k.cooldown, BreakerEnd: k.breaker, LastError: k.lastErr, LastOK: k.lastOK,
+		HasSecret: k.secret != "", CooldownEnd: k.cooldown, BreakerEnd: k.breaker,
+		LastError: k.lastErr, LastOK: k.lastOK,
 	}
 	for m, until := range k.blocked {
 		if now.Before(until) {
 			st.Blocked = append(st.Blocked, m)
 		}
 	}
-	for m := range k.learned {
-		st.Learned = append(st.Learned, m)
-	}
-	name := k.Name
 	k.mu.Unlock()
-	st.Unrestricted = a.QuotaKey() == name
 	sort.Strings(st.Blocked)
-	sort.Strings(st.Learned)
 	return st
 }
 
-// ResetState clears cooldowns, breakers and blocks of the key and its account.
+// ResetState clears runtime cooldowns and blocks on this key.
 func (k *Key) ResetState() {
 	k.mu.Lock()
-	k.cooldown, k.breaker = time.Time{}, time.Time{}
-	k.blocked, k.blockN, k.learned, k.fails, k.probed = map[string]time.Time{}, map[string]int{}, nil, 0, false
-	a := k.acct
-	k.mu.Unlock()
-	a.reset()
+	defer k.mu.Unlock()
+	k.cooldown, k.breaker, k.fails, k.lastErr = time.Time{}, time.Time{}, 0, ""
+	k.blocked = map[string]time.Time{}
+	k.blockN = map[string]int{}
 }

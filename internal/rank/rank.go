@@ -20,11 +20,10 @@ import (
 	"github.com/axellageraldinc/xellter/internal/upstream"
 )
 
-// Billing classes, in the order a key is preferred for a model.
+// Billing classes: free ($0 / local) or paid (USD).
 const (
-	BillingFree    = "free"
-	BillingPlan    = "plan"
-	BillingBalance = "balance"
+	BillingFree = "free"
+	BillingPaid = "paid"
 )
 
 // Bench sources stored as arenas, next to the Arena configs (text, webdev, agent, vision, document,
@@ -128,14 +127,12 @@ func Key(client, preset string) string { return client + "/" + preset }
 // they leave it again on their own: a promo that ends, or a model that its provider
 // drops from its catalog, is out of every pool at the next ranking.
 //
-// Only models the client's own keys may call are added, and only ones that are
-// usable: a subscriber-only model without a plan, and a model that sunsets
-// within routing.avoid_sunset_days, are left out.
+// Only models with a configured provider key are added, and models that sunset
+// within routing.avoid_sunset_days are left out.
 func AutoPool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, cl *config.Client, category string, now time.Time) []string {
 	if snap == nil || cl == nil {
 		return nil
 	}
-	plans := plansOf(pool, cl, now)
 	avoid := time.Duration(cfg.Routing.AvoidSunsetDays) * 24 * time.Hour
 	out := []string{}
 	for _, id := range snap.IDs() {
@@ -144,9 +141,6 @@ func AutoPool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, c
 			continue
 		}
 		if !m.Free && !m.PromoActive(now, 0) {
-			continue
-		}
-		if m.Subscriber && !plans[m.ProviderID()] {
 			continue
 		}
 		if m.SunsetAt != nil && m.SunsetAt.Sub(now) < avoid {
@@ -203,19 +197,7 @@ func AutoPoolFor(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool
 	return out
 }
 
-// plansOf reports, per provider, whether any key of the client is on a plan there right now. A plan is an
-// account's, and an account belongs to one provider.
-func plansOf(pool *upstream.Pool, cl *config.Client, now time.Time) map[string]bool {
-	out := map[string]bool{}
-	for _, k := range pool.ClientKeys(cl.Name) {
-		if k.Account().Tier(now) == "plan" {
-			out[k.Provider()] = true
-		}
-	}
-	return out
-}
-
-// callableBy reports whether any key of the client may call the model.
+// callableBy reports whether any key may call the model.
 func callableBy(pool *upstream.Pool, cl *config.Client, m *catalog.Model) bool {
 	if m.IsLocal() { // needs no provider key (ADR 0033)
 		return true
@@ -399,17 +381,12 @@ func One(in Inputs, cl *config.Client, name string, sh config.ModelName) *Rankin
 	}
 	reject := func(id, why string) { r.Rejected = append(r.Rejected, Rejected{id, why}) }
 
-	// A subscriber-only model needs a plan on some key of this client.
-	plans := plansOf(in.Pool, cl, in.Now)
-
 	seen := map[string]bool{}
 	var pool []*scored
 	own := map[string]bool{}
 	for _, id := range sh.Models {
 		own[strings.TrimSpace(id)] = true
 	}
-	// The pool the preset really routes over: the owner's models plus the free
-	// and promo models of the category, which xellter adds on its own (ADR 0022).
 	for _, id := range EffectivePool(in.Cfg, in.Snap, in.Pool, cl, sh, in.Now) {
 		if seen[id] {
 			continue
@@ -424,17 +401,13 @@ func One(in Inputs, cl *config.Client, name string, sh config.ModelName) *Rankin
 			reject(id, "is a "+m.Endpoint+" model, not "+sh.Category)
 			continue
 		}
-		if m.Subscriber && !plans[m.ProviderID()] {
-			reject(id, "subscriber only and the account has no plan")
-			continue
-		}
 		if m.SunsetAt != nil && m.SunsetAt.Sub(in.Now) < time.Duration(in.Cfg.Routing.AvoidSunsetDays)*24*time.Hour {
 			reject(id, "sunsets "+m.SunsetAt.Format("2006-01-02"))
 			continue
 		}
 		billing, ok := billingOf(in, cl, m)
 		if !ok {
-			reject(id, "no key of this client may call it")
+			reject(id, "no provider key configured")
 			continue
 		}
 		s := &scored{m: m, billing: billing}
@@ -540,30 +513,25 @@ func endpointMatches(m *catalog.Model, category string) bool {
 	return m.Endpoint == category
 }
 
-// billingOf reports how this client would pay for the model and whether any of its keys may call it.
+// billingOf reports whether a model is free or paid and whether a provider key can call it.
 func billingOf(in Inputs, cl *config.Client, m *catalog.Model) (string, bool) {
 	if m.IsLocal() { // free, and needs no key (ADR 0033)
 		return BillingFree, true
 	}
-	usable, plan := false, false
+	usable := false
 	for _, k := range in.Pool.ClientKeys(cl.Name) {
-		if !k.Offers(m) {
-			continue
-		}
-		usable = true
-		if !m.Free && k.Covered(m, in.Snap, in.Now) {
-			plan = true
+		if k.Offers(m) {
+			usable = true
+			break
 		}
 	}
-	switch {
-	case !usable:
+	if !usable {
 		return "", false
-	case m.Free:
-		return BillingFree, true
-	case plan:
-		return BillingPlan, true
 	}
-	return BillingBalance, true
+	if m.Free {
+		return BillingFree, true
+	}
+	return BillingPaid, true
 }
 
 // assignBench fills the quality number of every candidate. The purpose decides the sources for text; every
@@ -632,42 +600,15 @@ func sortedKeys(m map[string]float64) []string {
 
 // orderCheapest fills the top list from two pools: five free models and five plan-covered ones, each half
 // ordered by its own reference cost, so a free model never competes with a plan-covered one. A half that
-// cannot fill its share is topped up from the other half, then from pay-as-you-go models by cost.
+// orderCheapest puts the cheapest models first (free models at $0 lead naturally).
 func orderCheapest(r *Ranking, pool []*scored, top int) {
-	byCost := func(list []*scored) {
-		sort.SliceStable(list, func(i, j int) bool {
-			if list[i].cost != list[j].cost {
-				return list[i].cost < list[j].cost
-			}
-			return fasterThan(list[i], list[j])
-		})
-	}
-	var free, plan, balance []*scored
-	for _, s := range pool {
-		switch s.billing {
-		case BillingFree:
-			free = append(free, s)
-		case BillingPlan:
-			plan = append(plan, s)
-		default:
-			balance = append(balance, s)
+	sort.SliceStable(pool, func(i, j int) bool {
+		if pool[i].cost != pool[j].cost {
+			return pool[i].cost < pool[j].cost
 		}
-	}
-	for _, list := range [][]*scored{free, plan, balance} {
-		byCost(list)
-	}
-	half := max(1, top/2)
-	list := take(&free, half)
-	list = append(list, take(&plan, half)...)
-	// top up from whatever is left, cheapest first, so an empty half never leaves the list short
-	var rest []*scored
-	rest = append(rest, free...)
-	rest = append(rest, plan...)
-	rest = append(rest, balance...)
-	byCost(rest)
-	list = append(list, take(&rest, top-len(list))...)
-	// The score is the cost score, kept for display and for the panel's ordering; the order itself is the price.
-	emit(r, list, "cheapest: reference request price, free then plan-covered")
+		return fasterThan(pool[i], pool[j])
+	})
+	emit(r, take(&pool, top), "cheapest: lowest reference request price first")
 }
 
 // orderFastest puts the models that start answering soonest first (ADR 0039). The speed class decides (1.5 s buckets, the

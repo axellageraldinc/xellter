@@ -1,6 +1,5 @@
 // Package catalog mirrors provider model catalogs (models, live USD prices,
-// promos, optional subscription plans and tier limits) into an immutable
-// in-memory snapshot.
+// and optional promos) into an immutable in-memory snapshot.
 package catalog
 
 import (
@@ -11,10 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 )
-
-// DefaultUSDIDR is the fallback IDR-per-USD rate used when a provider does not
-// publish a live exchange rate.
-const DefaultUSDIDR = 17500.0
 
 // Promo is a time-limited discount; prices on Model already include it.
 type Promo struct {
@@ -64,7 +59,6 @@ type Model struct {
 	Promo         *Promo     `json:"promo,omitempty"`
 	Upcoming      *Upcoming  `json:"upcoming,omitempty"`
 	SunsetAt      *time.Time `json:"sunset_at,omitempty"`
-	Subscriber    bool       `json:"subscriber_only,omitempty"`
 	FreeSibling   string     `json:"-"` // id of the paid twin of a ":free" model
 	// BaseURL is set on a model served from this machine (ADR 0033): requests go
 	// there with no provider key. UpstreamModel is the name the upstream knows.
@@ -116,7 +110,7 @@ func (l localSource) Fetch(ctx context.Context) (*Snapshot, error) {
 		if len(lms) == 0 {
 			return nil, err
 		}
-		s = &Snapshot{Models: map[string]*Model{}, Plans: map[string][]Plan{}, Tiers: map[string]FreeTier{}, USDIDR: DefaultUSDIDR, Fetched: time.Now(), Degraded: true}
+		s = &Snapshot{Models: map[string]*Model{}, Fetched: time.Now(), Degraded: true}
 	}
 	if s.Models == nil {
 		s.Models = map[string]*Model{}
@@ -138,61 +132,11 @@ func (l localSource) Fetch(ctx context.Context) (*Snapshot, error) {
 	return s, nil
 }
 
-// Plan is a provider subscription plan with budgets in USD.
-type Plan struct {
-	Name          string   `json:"name"`
-	PriceUSD      float64  `json:"price_usd"`
-	Budget5hUSD   float64  `json:"budget_5h_usd"` // 0 = no ceiling
-	BudgetWeekUSD float64  `json:"budget_week_usd"`
-	BudgetMonUSD  float64  `json:"budget_month_usd"`
-	Scope         []string `json:"scope_models"`
-	FreeCache     []string `json:"free_cache_models"`
-}
-
-// TierLimit is a free-tier style rate limit.
-type TierLimit struct {
-	RPM   int `json:"rpm"`
-	Daily int `json:"daily"` // 0 = unlimited
-}
-
-// FreeTier maps tier name to limits for providers that enforce tiered free quotas.
-type FreeTier struct {
-	Free      TierLimit `json:"free"`
-	Topup     TierLimit `json:"topup"`
-	Plan      TierLimit `json:"plan"`
-	ThreshUSD float64   `json:"threshold_usd"`
-}
-
 // Snapshot is one immutable view of the merged catalog across all providers.
 type Snapshot struct {
-	Models   map[string]*Model   `json:"models"`
-	Plans    map[string][]Plan   `json:"plans,omitempty"` // provider ID -> plans
-	Tiers    map[string]FreeTier `json:"tiers,omitempty"` // provider ID -> free tier
-	USDIDR   float64             `json:"usd_idr,omitempty"`
-	Fetched  time.Time           `json:"fetched"`
-	Degraded bool                `json:"-"`
-}
-
-// Plan returns the named plan (case-insensitive) for a provider.
-func (s *Snapshot) Plan(providerID, name string) *Plan {
-	if s == nil {
-		return nil
-	}
-	for i := range s.Plans[providerID] {
-		if strings.EqualFold(s.Plans[providerID][i].Name, name) {
-			return &s.Plans[providerID][i]
-		}
-	}
-	return nil
-}
-
-// HasTier reports whether providerID publishes tiered free-quota limits.
-func (s *Snapshot) HasTier(providerID string) (FreeTier, bool) {
-	if s == nil || s.Tiers == nil {
-		return FreeTier{}, false
-	}
-	t, ok := s.Tiers[providerID]
-	return t, ok
+	Models   map[string]*Model `json:"models"`
+	Fetched  time.Time         `json:"fetched"`
+	Degraded bool              `json:"-"`
 }
 
 // IDs returns sorted model ids.

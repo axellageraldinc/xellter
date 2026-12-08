@@ -87,17 +87,9 @@ func (p providerCatalogSource) Fetch(ctx context.Context) (*catalog.Snapshot, er
 }
 
 func (a *App) providerConn(pc config.Provider) provider.Conn {
-	fx := a.Cfg().Server.USDIDR
-	if snap := a.Cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
-		fx = snap.USDIDR
-	}
-	if fx <= 0 {
-		fx = config.DefaultUSDIDR
-	}
 	return provider.Conn{
 		ID: pc.ID, Type: pc.Type, BaseURL: pc.BaseURL, UserAgent: pc.UserAgent,
-		APIKey: a.Pool.AnySecretFor(pc.ID), AccountKey: a.Pool.AccountKeyFor(pc.ID),
-		Currency: pc.Currency, USDPerUnit: pc.USDPerUnit, USDIDR: fx,
+		APIKey: a.Pool.AnySecretFor(pc.ID),
 	}
 }
 
@@ -172,11 +164,6 @@ func New(path string, src catalog.Source) (*App, error) {
 	a.loadPins()
 	a.loadHealth()
 	a.Cat.OnUpdate(func(s *catalog.Snapshot) {
-		for _, ac := range a.Pool.Accounts() {
-			if tier, ok := s.HasTier(ac.Provider); ok {
-				ac.SetTopupThreshold(tier.ThreshUSD)
-			}
-		}
 		a.rematchBench(s)
 		a.Rt.Recompute(time.Now())
 	})
@@ -361,112 +348,9 @@ func (a *App) SetSecret(name, value string) error {
 	return nil
 }
 
-// ProbeKeys runs optional provider-specific key allow-list probing and account
-// balance/quota polling for configured keys.
-func (a *App) ProbeKeys(ctx context.Context) {
-	cfg := a.Cfg()
-	hc := &http.Client{Timeout: 20 * time.Second}
-	for _, k := range a.Pool.Keys() {
-		if k.Secret() == "" {
-			continue
-		}
-		pc, ok := cfg.Provider(k.Provider())
-		if !ok {
-			continue
-		}
-		ad := provider.Get(pc.Type)
-		if k.ReadOnly() {
-			a.readAccount(ctx, k)
-			continue
-		}
-		if k.Capability() != "" {
-			continue
-		}
-		if prober, ok := ad.(provider.KeyProber); ok {
-			allowed, restricted, err := prober.ProbeKey(ctx, hc, a.providerConn(pc), k.Secret())
-			if err != nil {
-				a.Logf("probe %s: %v", k.Name, err)
-			} else if restricted {
-				k.SetAllowed(allowed)
-				a.Logf("probe %s: restricted to %d models", k.Name, len(allowed))
-			} else {
-				k.SetAllowed(nil)
-			}
-		}
-		a.readAccount(ctx, k)
-	}
-	a.seedPresets()
+// ProbeKeys recomputes rankings (key probing is no longer used).
+func (a *App) ProbeKeys(_ context.Context) {
 	a.Rt.Recompute(time.Now())
-}
-
-// seedPresets generates the presets of every client from the models its keys can
-// call: one per kind (text, image, video, tts, stt, music) that has at least one
-// model. Kinds are offered once; presets the owner edits or deletes are never
-// recreated or overwritten. A client is only seeded after all its keys were probed.
-// Presets are not generated: the owner creates one per category in the panel and picks its models, because a
-// generated preset would guess at both (ADR 0019). This is kept as a no-op so the probe loop can call it.
-func (a *App) seedPresets() {}
-
-func cloneNames(m map[string]config.ModelName) map[string]config.ModelName {
-	out := make(map[string]config.ModelName, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
-
-func containsStr(l []string, s string) bool {
-	for _, v := range l {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
-// readAccount polls optional account balance/quota via the provider's AccountPoller.
-func (a *App) readAccount(ctx context.Context, k *upstream.Key) bool {
-	pc, ok := a.Cfg().Provider(k.Provider())
-	if !ok {
-		return false
-	}
-	poller, ok := provider.Get(pc.Type).(provider.AccountPoller)
-	if !ok {
-		return false
-	}
-	conn := a.providerConn(pc)
-	if k.ReadOnly() {
-		conn.AccountKey = k.Secret()
-	} else {
-		conn.AccountKey = k.Secret()
-		conn.APIKey = k.Secret()
-	}
-	hc := &http.Client{Timeout: 20 * time.Second}
-	snap, err := poller.PollAccount(ctx, hc, conn)
-	if err != nil || snap == nil {
-		return false
-	}
-	acct := k.Account()
-	now := time.Now()
-	if snap.PlanName != "" {
-		info := &upstream.PlanInfo{
-			Name:    snap.PlanName,
-			Fetched: now,
-			Windows: map[string]upstream.Window{
-				"five_hour": {BudgetUSD: snap.FiveHour.BudgetUSD, UsedUSD: snap.FiveHour.UsedUSD, RemainingUSD: snap.FiveHour.RemainingUSD, UsedFrac: snap.FiveHour.UsedFrac, ResetsAt: snap.FiveHour.ResetsAt},
-				"week":      {BudgetUSD: snap.Week.BudgetUSD, UsedUSD: snap.Week.UsedUSD, RemainingUSD: snap.Week.RemainingUSD, UsedFrac: snap.Week.UsedFrac, ResetsAt: snap.Week.ResetsAt},
-				"month":     {BudgetUSD: snap.Month.BudgetUSD, UsedUSD: snap.Month.UsedUSD, RemainingUSD: snap.Month.RemainingUSD, UsedFrac: snap.Month.UsedFrac, ResetsAt: snap.Month.ResetsAt},
-			},
-		}
-		acct.SetInfo(info, k.Name)
-	}
-	if snap.HasBalance {
-		acct.SetBalance(snap.BalanceUSD, now)
-		if a.St != nil {
-			a.St.LogBalance(acct.Name, snap.BalanceUSD, now)
-		}
-	}
-	return true
 }
 
 // syncEvery is how long to wait before the next catalog refresh.
@@ -483,15 +367,8 @@ func (a *App) syncEvery() time.Duration {
 	return time.Duration(min) * time.Minute
 }
 
-// RefreshAccounts re-reads quota and balance from every account that has an unrestricted key.
-func (a *App) RefreshAccounts(ctx context.Context) {
-	for _, acct := range a.Pool.Accounts() {
-		if name := acct.QuotaKey(); name != "" {
-			if k := a.Pool.Get(name); k != nil {
-				a.readAccount(ctx, k)
-			}
-		}
-	}
+// RefreshAccounts recomputes rankings (account balance/quota polling is not used).
+func (a *App) RefreshAccounts(_ context.Context) {
 	a.Rt.Recompute(time.Now())
 }
 

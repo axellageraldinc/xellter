@@ -27,38 +27,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// DefaultUSDIDR is the fallback IDR-per-USD rate used for migrating legacy IDR
-// configs and displaying IDR when no live rate has been fetched yet.
-const DefaultUSDIDR = 17500.0
-
 // Config is the whole runtime configuration. JSON tags mirror YAML tags so the
 // admin panel can round-trip it.
 type Config struct {
 	Server Server `yaml:"server" json:"server"`
-	// LegacyKenari is accepted only when reading older xellter.yaml files and is
-	// automatically migrated into Providers on Parse. It is never written back.
-	LegacyKenari *LegacyKenari `yaml:"kenari,omitempty" json:"-"`
 	// Providers are the configured upstream providers (each with its own id,
-	// type, connection settings, and upstream API keys).
+	// type, connection settings, and shared upstream API keys).
 	Providers   []Provider   `yaml:"providers,omitempty" json:"providers,omitempty"`
 	Routing     Routing      `yaml:"routing" json:"routing"`
 	Alerts      Alerts       `yaml:"alerts" json:"alerts"`
 	Usage       Usage        `yaml:"usage" json:"usage"`
 	Clients     []Client     `yaml:"clients,omitempty" json:"clients"` // kept in SQLite when a store exists (ADR 0037)
 	LocalModels []LocalModel `yaml:"local_models,omitempty" json:"local_models,omitempty"`
-}
-
-// LegacyKenari decodes the old top-level `kenari:` YAML section for seamless
-// one-time migration into `providers:`.
-type LegacyKenari struct {
-	BaseURL         string  `yaml:"base_url"`
-	SyncMinutes     int     `yaml:"sync_minutes"`
-	UserAgent       string  `yaml:"user_agent"`
-	FirstByteSecs   int     `yaml:"first_byte_timeout_s"`
-	MusicTimeoutSec int     `yaml:"music_timeout_s"`
-	AccountKeyEnv   string  `yaml:"account_key_env"`
-	Currency        string  `yaml:"currency,omitempty"`
-	IDRPerUnit      float64 `yaml:"idr_per_unit,omitempty"`
 }
 
 // LocalModel is a model that runs on this machine behind an OpenAI-compatible
@@ -74,24 +54,22 @@ type LocalModel struct {
 // LocalCategories are the categories a local model can serve.
 var LocalCategories = []string{"audio_transcription", "audio_speech"}
 
-// Server holds listener, storage and display settings.
+// Server holds listener and storage settings.
 type Server struct {
-	Listen          string   `yaml:"listen" json:"listen"`
-	DataDir         string   `yaml:"data_dir" json:"data_dir"`
-	SecretsFile     string   `yaml:"secrets_file" json:"secrets_file"`
-	AdminHosts      []string `yaml:"admin_hosts" json:"admin_hosts"` // Host header values allowed to reach the panel
-	MaxBodyMB       int      `yaml:"max_body_mb" json:"max_body_mb"`
-	LogRetention    int      `yaml:"log_retention_days" json:"log_retention_days"`
-	TrustedProxy    bool     `yaml:"trusted_proxy" json:"trusted_proxy"`                           // honour X-Forwarded-Proto/For
-	SessionDays     int      `yaml:"session_days" json:"session_days"`                             // a panel login lasts this long after its last use
-	SessionMaxDays  int      `yaml:"session_max_days" json:"session_max_days"`                     // ...but never longer than this after sign-in
-	AuthRecord      string   `yaml:"auth_record" json:"auth_record"`                               // path to the admin login record
-	DisplayCurrency string   `yaml:"display_currency,omitempty" json:"display_currency,omitempty"` // "USD" (default) or "IDR"
-	USDIDR          float64  `yaml:"usd_idr,omitempty" json:"usd_idr,omitempty"`                   // fallback IDR per 1 USD (default 17500)
+	Listen         string   `yaml:"listen" json:"listen"`
+	DataDir        string   `yaml:"data_dir" json:"data_dir"`
+	SecretsFile    string   `yaml:"secrets_file" json:"secrets_file"`
+	AdminHosts     []string `yaml:"admin_hosts" json:"admin_hosts"` // Host header values allowed to reach the panel
+	MaxBodyMB      int      `yaml:"max_body_mb" json:"max_body_mb"`
+	LogRetention   int      `yaml:"log_retention_days" json:"log_retention_days"`
+	TrustedProxy   bool     `yaml:"trusted_proxy" json:"trusted_proxy"`       // honour X-Forwarded-Proto/For
+	SessionDays    int      `yaml:"session_days" json:"session_days"`         // a panel login lasts this long after its last use
+	SessionMaxDays int      `yaml:"session_max_days" json:"session_max_days"` // ...but never longer than this after sign-in
+	AuthRecord     string   `yaml:"auth_record" json:"auth_record"`           // path to the admin login record
 }
 
 // ProviderTypes are the wire-protocol adapters xellter supports.
-var ProviderTypes = []string{"openai", "openrouter", "anthropic", "gemini", "typesafe", "kenari"}
+var ProviderTypes = []string{"openai", "openrouter", "anthropic", "gemini", "typesafe"}
 
 // DefaultBaseURL returns the standard base URL for a provider type.
 func DefaultBaseURL(typ string) string {
@@ -106,8 +84,6 @@ func DefaultBaseURL(typ string) string {
 		return "https://generativelanguage.googleapis.com"
 	case "typesafe":
 		return "https://api.typesafe.ai"
-	case "kenari":
-		return "https://kenari.id"
 	default:
 		return "https://api.openai.com"
 	}
@@ -116,9 +92,8 @@ func DefaultBaseURL(typ string) string {
 // ProviderKey is one upstream API key owned by a Provider.
 // Every provider key is shared across all clients.
 type ProviderKey struct {
-	Name       string `yaml:"name" json:"name"`
-	KeyEnv     string `yaml:"key_env" json:"key_env"`
-	Capability string `yaml:"capability,omitempty" json:"capability,omitempty"` // "" (model key) | search
+	Name   string `yaml:"name" json:"name"`
+	KeyEnv string `yaml:"key_env" json:"key_env"`
 }
 
 // AllowsClient reports whether k may be used on behalf of clientName.
@@ -128,21 +103,13 @@ func (k ProviderKey) AllowsClient(_ string) bool { return true }
 // Provider is one configured upstream provider.
 type Provider struct {
 	ID              string `yaml:"id" json:"id"`
-	Type            string `yaml:"type" json:"type"` // openai | openrouter | anthropic | gemini | typesafe | kenari
+	Type            string `yaml:"type" json:"type"` // openai | openrouter | anthropic | gemini | typesafe
 	BaseURL         string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
 	SyncMinutes     int    `yaml:"sync_minutes,omitempty" json:"sync_minutes,omitempty"`
 	UserAgent       string `yaml:"user_agent,omitempty" json:"user_agent,omitempty"`
 	FirstByteSecs   int    `yaml:"first_byte_timeout_s,omitempty" json:"first_byte_timeout_s,omitempty"`
 	MusicTimeoutSec int    `yaml:"music_timeout_s,omitempty" json:"music_timeout_s,omitempty"`
-	// AccountKeyEnv names an optional read-only account key for providers that
-	// expose account quota/balance endpoints (e.g. kenari, openrouter).
-	AccountKeyEnv string `yaml:"account_key_env,omitempty" json:"account_key_env,omitempty"`
-	// Currency overrides the provider's native pricing currency ("" = adapter default).
-	Currency string `yaml:"currency,omitempty" json:"currency,omitempty"`
-	// USDPerUnit optionally overrides the USD conversion rate for 1 unit of Currency.
-	USDPerUnit float64 `yaml:"usd_per_unit,omitempty" json:"usd_per_unit,omitempty"`
-	// BareIDs keeps this provider's model IDs unqualified (used when migrating a
-	// legacy top-level kenari: config so existing preset pools keep resolving).
+	// BareIDs keeps this provider's model IDs unqualified (e.g. gpt-4o instead of openai/gpt-4o).
 	BareIDs bool          `yaml:"bare_ids,omitempty" json:"bare_ids,omitempty"`
 	Keys    []ProviderKey `yaml:"keys,omitempty" json:"keys,omitempty"`
 }
@@ -261,9 +228,6 @@ const VoiceName = "voice-conversation"
 // Categories are the endpoint kinds a model name can serve, in display order.
 var Categories = []string{"chat", "images", "videos", "audio_speech", "audio_transcription", "music", "systemone", "embeddings", "rerank"}
 
-// KeyCapabilities are optional non-model capabilities a provider key may be dedicated to.
-var KeyCapabilities = []string{"search"}
-
 // DefaultNameForCategory suggests a default model name for a category.
 func DefaultNameForCategory(category string) string {
 	return map[string]string{
@@ -295,9 +259,7 @@ func Default() *Config {
 		Server: Server{
 			Listen: "127.0.0.1:8480", DataDir: "data", MaxBodyMB: 64, LogRetention: 30,
 			TrustedProxy: true, SessionDays: 7, SessionMaxDays: 30,
-			AdminHosts:      []string{"localhost", "127.0.0.1"},
-			DisplayCurrency: "USD",
-			USDIDR:          DefaultUSDIDR,
+			AdminHosts: []string{"localhost", "127.0.0.1"},
 		},
 		Alerts: Alerts{SpikeFactor: 4, SpikeMinUSD: 3.0},
 		Usage:  Usage{CompareModels: append([]string(nil), DefaultCompareModels...)},
@@ -403,49 +365,6 @@ func (c *Config) fillDefaults() {
 	if c.Server.SessionMaxDays < c.Server.SessionDays {
 		c.Server.SessionMaxDays = c.Server.SessionDays
 	}
-	c.Server.DisplayCurrency = strings.ToUpper(strings.TrimSpace(c.Server.DisplayCurrency))
-	if c.Server.DisplayCurrency == "" {
-		c.Server.DisplayCurrency = "USD"
-	}
-	if c.Server.USDIDR <= 0 {
-		c.Server.USDIDR = DefaultUSDIDR
-	}
-
-	// Auto-migrate legacy top-level `kenari:` block into Providers.
-	if c.LegacyKenari != nil {
-		hasKenari := false
-		for _, p := range c.Providers {
-			if p.ID == "kenari" {
-				hasKenari = true
-				break
-			}
-		}
-		if !hasKenari {
-			lk := c.LegacyKenari
-			p := Provider{
-				ID:              "kenari",
-				Type:            "kenari",
-				BaseURL:         lk.BaseURL,
-				SyncMinutes:     lk.SyncMinutes,
-				UserAgent:       lk.UserAgent,
-				FirstByteSecs:   lk.FirstByteSecs,
-				MusicTimeoutSec: lk.MusicTimeoutSec,
-				AccountKeyEnv:   lk.AccountKeyEnv,
-				Currency:        lk.Currency,
-				BareIDs:         true,
-			}
-			c.Providers = append([]Provider{p}, c.Providers...)
-		}
-		c.LegacyKenari = nil
-	}
-
-	// Auto-migrate legacy alert threshold from IDR -> USD.
-	if c.Alerts.LegacySpikeMinIDR > 0 {
-		if c.Alerts.SpikeMinUSD == 0 || c.Alerts.SpikeMinUSD == d.Alerts.SpikeMinUSD {
-			c.Alerts.SpikeMinUSD = math.Round((c.Alerts.LegacySpikeMinIDR/c.Server.USDIDR)*100) / 100
-		}
-		c.Alerts.LegacySpikeMinIDR = 0
-	}
 	if c.Alerts == (Alerts{}) {
 		c.Alerts = d.Alerts
 	}
@@ -457,12 +376,8 @@ func (c *Config) fillDefaults() {
 	for i := range c.Providers {
 		p := &c.Providers[i]
 		p.Type = strings.ToLower(strings.TrimSpace(p.Type))
-		if p.Type == "" {
-			if p.ID == "kenari" {
-				p.Type = "kenari"
-			} else {
-				p.Type = "openai"
-			}
+		if p.Type == "" || p.Type == "kenari" {
+			p.Type = "openai"
 		}
 		if p.BaseURL == "" {
 			p.BaseURL = DefaultBaseURL(p.Type)
@@ -552,10 +467,6 @@ func (c *Config) fillDefaults() {
 			if p.Models == nil {
 				p.Models = []string{}
 			}
-			if p.DailyCapUSD == 0 && p.LegacyDailyCapIDR > 0 {
-				p.DailyCapUSD = math.Round((p.LegacyDailyCapIDR/c.Server.USDIDR)*100) / 100
-				p.LegacyDailyCapIDR = 0
-			}
 			cl.Names[name] = p
 		}
 	}
@@ -585,18 +496,12 @@ func (c *Config) migrateLegacyClientKeys() bool {
 				}
 			}
 			if pIdx < 0 {
-				typ := "openai"
-				if pid == "kenari" {
-					typ = "kenari"
-				}
 				c.Providers = append(c.Providers, Provider{
-					ID: pid, Type: typ, BaseURL: DefaultBaseURL(typ),
+					ID: pid, Type: "openai", BaseURL: DefaultBaseURL("openai"),
 					SyncMinutes: 10, UserAgent: "xellter/1.0", FirstByteSecs: 60, MusicTimeoutSec: 900,
-					BareIDs: pid == "kenari",
 				})
 				pIdx = len(c.Providers) - 1
 			}
-			// Deduplicate by KeyEnv inside the provider; if already present, add client to its scope.
 			existing := -1
 			for j, pk := range c.Providers[pIdx].Keys {
 				if pk.KeyEnv == lk.KeyEnv {
@@ -606,7 +511,6 @@ func (c *Config) migrateLegacyClientKeys() bool {
 			}
 			if existing < 0 {
 				name := lk.Name
-				// Ensure unique name within provider.
 				for _, pk := range c.Providers[pIdx].Keys {
 					if pk.Name == name {
 						name = cl.Name + "-" + name
@@ -614,9 +518,8 @@ func (c *Config) migrateLegacyClientKeys() bool {
 					}
 				}
 				c.Providers[pIdx].Keys = append(c.Providers[pIdx].Keys, ProviderKey{
-					Name:       name,
-					KeyEnv:     lk.KeyEnv,
-					Capability: lk.Capability,
+					Name:   name,
+					KeyEnv: lk.KeyEnv,
 				})
 			}
 			moved = true
@@ -639,9 +542,6 @@ func (c *Config) Validate() error {
 	bad := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
 	if !strings.Contains(c.Server.Listen, ":") {
 		bad("server.listen must be host:port")
-	}
-	if cur := c.Server.DisplayCurrency; cur != "" && cur != "USD" && cur != "IDR" {
-		bad("server.display_currency must be USD or IDR")
 	}
 	lseen := map[string]bool{}
 	for i, lm := range c.LocalModels {
@@ -750,12 +650,6 @@ func (c *Config) Validate() error {
 		if !strings.HasPrefix(p.BaseURL, "http://") && !strings.HasPrefix(p.BaseURL, "https://") {
 			bad("provider %q: base_url must start with http:// or https://", p.ID)
 		}
-		if p.AccountKeyEnv != "" && !envRe.MatchString(p.AccountKeyEnv) {
-			bad("provider %q: account_key_env must look like %s_ACCOUNT_KEY", p.ID, strings.ToUpper(strings.ReplaceAll(p.ID, "-", "_")))
-		}
-		if p.USDPerUnit < 0 || math.IsNaN(p.USDPerUnit) || math.IsInf(p.USDPerUnit, 0) {
-			bad("provider %q: usd_per_unit must be non-negative", p.ID)
-		}
 		kseen := map[string]bool{}
 		for _, k := range p.Keys {
 			if !nameRe.MatchString(k.Name) {
@@ -772,9 +666,6 @@ func (c *Config) Validate() error {
 				bad("secret name %s is used by both %s and %s/%s", k.KeyEnv, other, p.ID, k.Name)
 			}
 			envSeen[k.KeyEnv] = p.ID + "/" + k.Name
-			if k.Capability != "" && !contains(KeyCapabilities, k.Capability) {
-				bad("provider %q key %q: capability must be one of %v", p.ID, k.Name, KeyCapabilities)
-			}
 		}
 	}
 

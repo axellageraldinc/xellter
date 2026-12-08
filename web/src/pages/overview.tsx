@@ -2,8 +2,8 @@ import * as React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, Coins, RefreshCw, Wallet, Zap } from 'lucide-react'
 import { api } from '@/lib/api'
-import type { Account, Overview, ProviderOption, Usage } from '@/lib/types'
-import { left, money, num, pl, setDisplayCurrency } from '@/lib/format'
+import type { Overview, Usage } from '@/lib/types'
+import { money, num, pl } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -13,17 +13,7 @@ import { Chart } from '@/components/chart'
 import { Page } from '@/components/shell'
 import { useToast } from '@/components/ui/toast'
 
-/** The plan windows, shortest first: the five-hour one, then the week, then the month. */
-const WINDOW_ORDER = ['five_hour', '5h', 'week', 'month']
-
-const WINDOW_LABEL: Record<string, string> = {
-  five_hour: '5-hour window',
-  '5h': '5-hour window',
-  week: 'This week',
-  month: 'This month',
-}
-
-/** Overview is the landing page: is anything wrong, what happened today, and the plan. */
+/** Overview is the landing page: alerts, 24h traffic, and client summary. */
 export function OverviewPage() {
   const [data, setData] = React.useState<Overview | null>(null)
   const [usage, setUsage] = React.useState<Usage | null>(null)
@@ -32,11 +22,7 @@ export function OverviewPage() {
   const toast = useToast()
 
   const load = React.useCallback(async () => {
-    // The usage drill answers totals, rows and the hourly series: the cards and the
-    // chart both read it. /api/usage returns a bare array of buckets and has no totals,
-    // which left every number on this page at zero.
     const [o, u] = await Promise.all([api<Overview>('overview'), api<Usage>('usage/drill?window=24h')])
-    setDisplayCurrency(o.display_currency, o.usd_idr)
     setData(o)
     setUsage(u)
   }, [])
@@ -52,7 +38,6 @@ export function OverviewPage() {
   if (!data) return <Page title="Overview">Loading…</Page>
 
   const t = usage?.totals ?? {}
-  const accounts = data.accounts ?? []
 
   return (
     <Page
@@ -122,7 +107,7 @@ export function OverviewPage() {
           value={t.requests ? ((t.errors ?? 0) / t.requests * 100).toFixed(1) + '%' : '0%'}
           label="failed in 24 h"
         />
-        <Stat icon={Coins} tone="accent" value={money(t.cost_usd)} label="at list price, 24 h" />
+        <Stat icon={Coins} tone="accent" value={money(t.cost_usd)} label="spend in 24 h" />
         <Stat
           icon={Wallet}
           tone="success"
@@ -131,27 +116,14 @@ export function OverviewPage() {
         />
       </StatRow>
 
-      <div className="grid gap-4 lg:grid-cols-5">
-        <Card className="lg:col-span-3">
-          <CardHeader>
-            <CardTitle>Requests in the last 24 hours</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Chart data={usage?.series ?? []} />
-          </CardContent>
-        </Card>
-
-        <div className="space-y-4 lg:col-span-2">
-          {(data.providers ?? []).map((p) => (
-            <PlanCard
-              key={p.id}
-              provider={p}
-              account={accounts.find((a) => a.provider === p.id)}
-              multi={(data.providers ?? []).length > 1}
-            />
-          ))}
-        </div>
-      </div>
+      <Card>
+        <CardHeader>
+          <CardTitle>Requests in the last 24 hours</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Chart data={usage?.series ?? []} />
+        </CardContent>
+      </Card>
 
       <Card className="mt-4">
         <CardHeader>
@@ -178,9 +150,7 @@ export function OverviewPage() {
                       {!c.enabled && <Badge tone="danger">disabled</Badge>}
                     </span>
                   </TD>
-                  <TD className="text-text-secondary">
-                    {pl(c.names.length, 'name')}
-                  </TD>
+                  <TD className="text-text-secondary">{pl(c.names.length, 'name')}</TD>
                   <TD className="tabular text-right">{num(c.requests_24h)}</TD>
                   <TD className="tabular text-right">{money(c.cost_24h)}</TD>
                 </TR>
@@ -190,77 +160,5 @@ export function OverviewPage() {
         )}
       </Card>
     </Page>
-  )
-}
-
-/** PlanCard is one provider's plan windows and balance. A provider with no key yet says so instead. */
-function PlanCard({ provider, account, multi }: { provider: ProviderOption; account?: Account; multi: boolean }) {
-  const live = account?.plan_source === 'api'
-  const empty = !account || (!account.plan && !(account.balance_usd && account.balance_usd > 0) && Object.keys(account.windows ?? {}).length === 0)
-  if (empty) {
-    return (
-      <Card>
-        <CardContent className="py-3 text-xs text-text-muted">
-          <span className="font-medium text-text-secondary">{provider.id}</span>
-          {provider.keys === 0
-            ? ': no API key yet. Add one on the Providers page.'
-            : ': active.'}
-        </CardContent>
-      </Card>
-    )
-  }
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{multi ? `${provider.id} plan & balance` : 'Plan & balance'}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {account ? (
-          <>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-medium">{account.plan || 'No plan'}</span>
-              <Badge tone={live ? 'success' : 'warning'}>{live ? 'live' : 'estimated'}</Badge>
-            </div>
-            {account.windows && Object.keys(account.windows).length > 0 ? (
-              WINDOW_ORDER.filter((n) => account.windows?.[n]).map((name) => {
-                const w = account.windows![name]
-                const pct = w.budget_usd > 0 ? Math.min(100, (w.used_usd / w.budget_usd) * 100) : 0
-                return (
-                  <div key={name}>
-                    <div className="mb-1 flex justify-between text-xs">
-                      <span className="text-text-secondary">{WINDOW_LABEL[name] ?? name}</span>
-                      <span className="tabular text-text-muted">
-                        {money(w.used_usd)} of {money(w.budget_usd)}
-                      </span>
-                    </div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-surface-muted">
-                      <div
-                        className={pct > 97 ? 'h-full bg-danger' : pct > 80 ? 'h-full bg-warning' : 'h-full bg-primary'}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    {w.resets_at && !w.resets_at.startsWith('0001') && (
-                      <div className="mt-1 text-xs text-text-muted">Resets {left(w.resets_at)}</div>
-                    )}
-                  </div>
-                )
-              })
-            ) : (
-              <p className="text-xs text-text-muted">
-                {provider.id} has not reported the plan windows yet. Add its account key on the Providers page to read them.
-              </p>
-            )}
-            {account.balance_usd !== undefined && account.balance_usd > 0 && (
-              <div className="flex justify-between border-t border-border pt-3 text-xs">
-                <span className="text-text-secondary">Balance</span>
-                <span className="tabular font-medium">{money(account.balance_usd)}</span>
-              </div>
-            )}
-          </>
-        ) : (
-          <p className="text-xs text-text-muted">No key at {provider.id} yet. Add one to a client to read plan and balance.</p>
-        )}
-      </CardContent>
-    </Card>
   )
 }

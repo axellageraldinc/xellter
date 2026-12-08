@@ -49,7 +49,7 @@ func newTestApp(t *testing.T) *app.App {
 	c.Server.SecretsFile = filepath.Join(c.Server.DataDir, "secrets.env")
 	c.Server.AuthRecord = filepath.Join(c.Server.DataDir, "auth-record.json")
 	c.Providers = []config.Provider{{
-		ID: "kenari", Type: "kenari", BaseURL: "https://kenari.id", BareIDs: true,
+		ID: "kenari", Type: "openai", BaseURL: "https://api.example.com", BareIDs: true,
 		Keys: []config.ProviderKey{{Name: "main", KeyEnv: "KENARI_KEY_BABU"}},
 	}}
 	c.Clients = []config.Client{{
@@ -70,9 +70,6 @@ func newTestApp(t *testing.T) *app.App {
 		Models: map[string]*catalog.Model{
 			"cheap-b": {ID: "cheap-b", Provider: "kenari", Endpoint: "chat", Context: 128000, ToolCall: true, InUSD: 100, OutUSD: 300, CachedUSD: 10},
 			"pro-c":   {ID: "pro-c", Provider: "kenari", Endpoint: "chat", Context: 200000, ToolCall: true, InUSD: 5000, OutUSD: 15000, CachedUSD: 500},
-		},
-		Tiers: map[string]catalog.FreeTier{
-			"kenari": {Free: catalog.TierLimit{RPM: 5, Daily: 50}, Topup: catalog.TierLimit{RPM: 10, Daily: 1000}, Plan: catalog.TierLimit{RPM: 25}},
 		},
 		Fetched: time.Now(),
 	}
@@ -394,7 +391,7 @@ func TestClientDetailShowsTheRankingPerPreset(t *testing.T) {
 		t.Fatalf("presets: %+v", d.Names)
 	}
 	rk := d.Names[0].Ranking
-	if rk == nil || len(rk.Candidates) != 1 || rk.Candidates[0].Model != "cheap-b" || rk.Candidates[0].Billing != "balance" {
+	if rk == nil || len(rk.Candidates) != 1 || rk.Candidates[0].Model != "cheap-b" || rk.Candidates[0].Billing != "paid" {
 		t.Fatalf("the text preset must rank its pool: %+v", rk)
 	}
 	if rk.Candidates[0].Reason == "" {
@@ -462,7 +459,7 @@ func TestCatalogModelsForAPreset(t *testing.T) {
 		}{m.Billing, m.Callable, m.RefCost}
 	}
 	// no plan was reported by kenari, so nothing is plan-covered: everything is paid from the balance
-	if g := got["cheap-b"]; g.Billing != "balance" || !g.Callable || g.Ref <= 0 {
+	if g := got["cheap-b"]; g.Billing != "paid" || !g.Callable || g.Ref <= 0 {
 		t.Fatalf("cheap-b: %+v", g)
 	}
 	// an image model is not in a chat dropdown
@@ -937,23 +934,6 @@ func TestProvidersCanBeManaged(t *testing.T) {
 	}
 	if len(a.Cfg().Providers) != 1 || a.Cfg().Providers[0].ID != "kenari" {
 		t.Fatalf("providers left: %+v", a.Cfg().Providers)
-	}
-}
-
-// An account key is stored per provider, under the provider's own secret name.
-func TestAccountKeysArePerProvider(t *testing.T) {
-	a := newTestApp(t)
-	h := New(a)
-	c := sessionCookie(t, a)
-	do(t, h, c, http.MethodPost, "/api/providers", map[string]any{"action": "add", "id": "alt", "base_url": "http://127.0.0.1:1"})
-	if code := do(t, h, c, http.MethodPost, "/api/account-key", map[string]any{"key": "kn-alt", "provider": "alt"}).Code; code != http.StatusOK {
-		t.Fatalf("account key: %d", code)
-	}
-	if got := a.Secrets()["ALT_ACCOUNT_KEY"]; got != "kn-alt" {
-		t.Fatalf("secret: %q", got)
-	}
-	if code := do(t, h, c, http.MethodPost, "/api/account-key", map[string]any{"key": "x", "provider": "nope"}).Code; code != http.StatusNotFound {
-		t.Fatalf("unknown provider: %d", code)
 	}
 }
 

@@ -68,9 +68,32 @@ func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn C
 	}
 	var payload struct {
 		Data []struct {
-			ID            string `json:"id"`
-			OwnedBy       string `json:"owned_by"`
-			ContextLength int    `json:"context_length"`
+			ID                       string   `json:"id"`
+			OwnedBy                  string   `json:"owned_by"`
+			ContextLength            int      `json:"context_length"`
+			Endpoints                []string `json:"endpoints"`
+			Protocols                []string `json:"protocols"`
+			ToolCall                 *bool    `json:"tool_call"`
+			Reasoning                bool     `json:"reasoning"`
+			EffortLevels             []string `json:"effort_levels"`
+			SupportedReasoningLevels []string `json:"supported_reasoning_levels"`
+			EffortToggle             bool     `json:"effort_toggle"`
+			ReasoningToggle          bool     `json:"reasoning_toggle"`
+			Modalities               *struct {
+				Input []string `json:"input"`
+			} `json:"modalities"`
+			Pricing *struct {
+				Free       bool    `json:"free"`
+				Input      float64 `json:"input"`
+				Output     float64 `json:"output"`
+				CacheRead  float64 `json:"cache_read"`
+				CacheWrite float64 `json:"cache_write"`
+				Lines      []struct {
+					Unit    string  `json:"unit"`
+					Variant string  `json:"variant"`
+					USD     float64 `json:"usd"`
+				} `json:"lines"`
+			} `json:"pricing"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&payload); err != nil {
@@ -85,22 +108,68 @@ func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn C
 			continue
 		}
 		ep, protos := inferOpenAIModel(r.ID)
+		if len(r.Endpoints) > 0 && r.Endpoints[0] != "" {
+			ep = r.Endpoints[0]
+			if ep != "chat" {
+				protos = []string{ep}
+			}
+		}
+		if len(r.Protocols) > 0 {
+			protos = r.Protocols
+		}
+		toolCall := ep == "chat"
+		if r.ToolCall != nil {
+			toolCall = *r.ToolCall
+		}
+		effortLevels := r.EffortLevels
+		if len(effortLevels) == 0 {
+			effortLevels = r.SupportedReasoningLevels
+		}
 		m := &catalog.Model{
-			ID:        r.ID,
-			Owner:     r.OwnedBy,
-			Endpoint:  ep,
-			Endpoints: []string{ep},
-			Protocols: protos,
-			Context:   r.ContextLength,
-			ToolCall:  ep == "chat",
+			ID:           r.ID,
+			Owner:        r.OwnedBy,
+			Endpoint:     ep,
+			Endpoints:    []string{ep},
+			Protocols:    protos,
+			Context:      r.ContextLength,
+			Free:         strings.HasSuffix(r.ID, ":free"),
+			ToolCall:     toolCall,
+			Reasoning:    r.Reasoning,
+			EffortLevels: effortLevels,
+			EffortToggle: r.EffortToggle || r.ReasoningToggle,
+		}
+		if r.Modalities != nil {
+			for _, in := range r.Modalities.Input {
+				if in == "image" {
+					m.Vision = true
+				}
+			}
+		}
+		if r.Pricing != nil {
+			if r.Pricing.Free {
+				m.Free = true
+			}
+			m.InUSD = r.Pricing.Input
+			m.OutUSD = r.Pricing.Output
+			m.CachedUSD = r.Pricing.CacheRead
+			m.CacheWriteUSD = r.Pricing.CacheWrite
+			for _, l := range r.Pricing.Lines {
+				m.Lines = append(m.Lines, catalog.Line{Unit: l.Unit, Variant: l.Variant, USD: l.USD})
+			}
 		}
 		if p, ok := lookupOpenAIPrice(r.ID); ok {
-			m.InUSD, m.OutUSD, m.CachedUSD = p.in, p.out, p.cached
+			if m.InUSD == 0 && m.OutUSD == 0 && !m.Free {
+				m.InUSD, m.OutUSD, m.CachedUSD = p.in, p.out, p.cached
+			}
 			if m.Context == 0 {
 				m.Context = p.ctx
 			}
-			m.Vision = p.vision
-			m.Reasoning = p.reasoning
+			if !m.Vision {
+				m.Vision = p.vision
+			}
+			if !m.Reasoning {
+				m.Reasoning = p.reasoning
+			}
 		}
 		snap.Models[m.ID] = m
 	}
