@@ -27,31 +27,26 @@ import (
 // estimate a prompt (ADR 0031).
 const charsPerToken = 4
 
-// savingModel is one model a spend is compared with.
+// savingModel is one model a spend is compared with (prices in USD per 1M tokens).
 type savingModel struct {
-	ID     string  `json:"id"`
-	Found  bool    `json:"found"` // false: the catalog has no such model (yet), so nothing is priced
-	InIDR  float64 `json:"in_idr"`
-	OutIDR float64 `json:"out_idr"`
-	Cached float64 `json:"cached_idr"`
-	// Kinds says what the model can be compared on: "tokens" for text, and the catalog unit of each media line.
-	Kinds []string `json:"kinds"`
-	// unit is the cheapest price per catalog unit, for a media model.
-	unit map[string]float64
-	// service marks a System One model: its token prices answer only for System One traffic, and a text model's
-	// only for text, because System One is a service with its own price, not a text model.
+	ID      string   `json:"id"`
+	Found   bool     `json:"found"` // false: the catalog has no such model (yet), so nothing is priced
+	InUSD   float64  `json:"in_usd"`
+	OutUSD  float64  `json:"out_usd"`
+	Cached  float64  `json:"cached_usd"`
+	Kinds   []string `json:"kinds"`
+	unit    map[string]float64
 	service bool
 }
 
-// saving is the comparison of one spend (a row, or the totals) with one model.
+// saving is the comparison of one spend (a row, or the totals) with one model, in USD.
 type saving struct {
 	Model    string  `json:"model"`
-	Baseline float64 `json:"baseline_idr"` // what it would have cost there, without RTK
-	Saved    float64 `json:"saved_idr"`    // baseline minus the actual cost; negative when xellter cost more
+	Baseline float64 `json:"baseline_usd"` // what it would have cost there, without RTK
+	Saved    float64 `json:"saved_usd"`    // baseline minus the actual cost; negative when xellter cost more
 	Percent  float64 `json:"saved_pct"`    // saved as a share of the baseline
-	RTK      float64 `json:"rtk_idr"`      // the part of the baseline that RTK removed
-	// covered is what the log charged for the work this model could have done: the other side of the baseline.
-	covered float64
+	RTK      float64 `json:"rtk_usd"`      // the part of the baseline that RTK removed
+	covered  float64
 }
 
 // compareList reads the compare query parameter (comma separated ids); empty means the configured list.
@@ -77,23 +72,23 @@ func savingModels(snap *catalog.Snapshot, ids []string) []savingModel {
 		sm := savingModel{ID: id, Kinds: []string{}}
 		if snap != nil {
 			if m := snap.Models[id]; m != nil {
-				if m.InIDR > 0 || m.OutIDR > 0 {
-					sm.InIDR, sm.OutIDR, sm.Cached = m.InIDR, m.OutIDR, m.CachedIDR
-					if sm.Cached <= 0 || sm.Cached > sm.InIDR {
-						sm.Cached = sm.InIDR // no cache price published: cached tokens cost as much as any input
+				if m.InUSD > 0 || m.OutUSD > 0 {
+					sm.InUSD, sm.OutUSD, sm.Cached = m.InUSD, m.OutUSD, m.CachedUSD
+					if sm.Cached <= 0 || sm.Cached > sm.InUSD {
+						sm.Cached = sm.InUSD
 					}
 					sm.service = m.Endpoint == "systemone"
 					sm.Kinds = append(sm.Kinds, map[bool]string{true: "systemone", false: "tokens"}[sm.service])
 				}
 				for _, l := range m.Lines {
-					if l.IDR <= 0 {
+					if l.USD <= 0 {
 						continue
 					}
 					if sm.unit == nil {
 						sm.unit = map[string]float64{}
 					}
-					if p, ok := sm.unit[l.Unit]; !ok || l.IDR < p {
-						sm.unit[l.Unit] = l.IDR
+					if p, ok := sm.unit[l.Unit]; !ok || l.USD < p {
+						sm.unit[l.Unit] = l.USD
 					}
 				}
 				units := make([]string, 0, len(sm.unit))
@@ -128,15 +123,15 @@ func spendOf(models []savingModel, inTok, outTok, cachedTok, rtkChars int64, cos
 	for _, m := range models {
 		s := saving{Model: m.ID}
 		if m.Found {
-			if m.InIDR > 0 || m.OutIDR > 0 {
+			if m.InUSD > 0 || m.OutUSD > 0 {
 				in, o, c, rtk, spent := inTok, outTok, cachedTok, rtkChars, max(chatCost, 0)
 				if m.service {
 					in, o, c, rtk, spent = sys.InTok, sys.OutTok, sys.CachedTok, sys.RTKSaved, sys.Cost
 				}
 				c = min(c, in)
 				rtkTok := float64(rtk) / charsPerToken
-				s.RTK = rtkTok * m.InIDR / 1e6
-				s.Baseline += (float64(in-c)*m.InIDR+float64(c)*m.Cached+float64(o)*m.OutIDR)/1e6 + s.RTK
+				s.RTK = rtkTok * m.InUSD / 1e6
+				s.Baseline += (float64(in-c)*m.InUSD+float64(c)*m.Cached+float64(o)*m.OutUSD)/1e6 + s.RTK
 				s.covered += spent
 			}
 			for _, u := range media {

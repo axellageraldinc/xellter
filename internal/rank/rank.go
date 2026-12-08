@@ -56,6 +56,7 @@ var categoryArenas = map[string]map[string]float64{
 	"music":               nil,
 	"systemone":           nil,
 	"embeddings":          nil, // no public benchmark wired in: cost only, marked unranked
+	"rerank":              nil,
 }
 
 // Inputs is everything a ranking run needs.
@@ -87,8 +88,8 @@ func (in Inputs) topSize() int {
 type Candidate struct {
 	Model       string   `json:"model"`
 	Score       float64  `json:"score"`
-	CostIDR     float64  `json:"cost_idr"` // one reference request, promo applied
-	ListCostIDR float64  `json:"list_cost_idr"`
+	CostUSD     float64  `json:"cost_usd"` // one reference request in USD, promo applied
+	ListCostUSD float64  `json:"list_cost_usd"`
 	Billing     string   `json:"billing"` // free | plan | balance
 	Bench       float64  `json:"bench"`
 	BenchSource string   `json:"bench_source"` // "arena text", "coding (swebench, webdev)", "none"
@@ -299,13 +300,16 @@ func RefCost(m *catalog.Model, category string, now time.Time) (float64, bool) {
 		return 0, true
 	}
 	switch category {
-	case "embeddings":
-		// Input tokens only: an embedding has no output.
+	case "embeddings", "rerank":
+		// Input tokens only (or per-request line for rerank).
 		in, _, _ := m.Effective(now, 0)
-		if in == 0 {
-			return 0, false
+		if in > 0 {
+			return refInTok * in / 1e6, true
 		}
-		return refInTok * in / 1e6, true
+		if l := pickLine(m, "request", ""); l != nil {
+			return l.USD, true
+		}
+		return 0, false
 	case "chat", "systemone":
 		in, out, cached := m.Effective(now, 0)
 		if in == 0 && out == 0 {
@@ -314,23 +318,23 @@ func RefCost(m *catalog.Model, category string, now time.Time) (float64, bool) {
 		return (refInTok*(1-refCached)*in + refInTok*refCached*cached + refOutTok*out) / 1e6, true
 	case "images":
 		if l := pickLine(m, "image", ""); l != nil {
-			return l.IDR * refImages, true
+			return l.USD * refImages, true
 		}
 	case "videos":
 		if l := pickLine(m, "second", refVideoV); l != nil {
-			return l.IDR * refSeconds, true
+			return l.USD * refSeconds, true
 		}
 	case "audio_speech":
 		if l := pickLine(m, "1k_chars", ""); l != nil {
-			return l.IDR * refChars / 1000, true
+			return l.USD * refChars / 1000, true
 		}
 	case "audio_transcription":
 		if l := pickLine(m, "second", ""); l != nil {
-			return l.IDR * 60, true
+			return l.USD * 60, true
 		}
 	case "music":
 		if l := pickLine(m, "song", ""); l != nil {
-			return l.IDR, true
+			return l.USD, true
 		}
 	}
 	return 0, false
@@ -347,7 +351,7 @@ func pickLine(m *catalog.Model, unit, variant string) *catalog.Line {
 		if variant != "" && l.Variant == variant {
 			return l
 		}
-		if best == nil || l.IDR < best.IDR {
+		if best == nil || l.USD < best.USD {
 			best = l
 		}
 	}
@@ -510,8 +514,8 @@ func One(in Inputs, cl *config.Client, name string, sh config.Preset) *Ranking {
 		}
 		// The reserve keeps the optimization's order, so promotion is "the next best model", not an arbitrary one.
 		s.score = reserveScore(s, sh.Optimization)
-		r.Reserve = append(r.Reserve, Candidate{Model: s.m.ID, Score: round(s.score), CostIDR: round4(s.cost),
-			ListCostIDR: round4(s.listCost), Billing: s.billing, Bench: round(s.bench), BenchSource: s.source, Flags: s.flags,
+		r.Reserve = append(r.Reserve, Candidate{Model: s.m.ID, Score: round(s.score), CostUSD: round6(s.cost),
+			ListCostUSD: round6(s.listCost), Billing: s.billing, Bench: round(s.bench), BenchSource: s.source, Flags: s.flags,
 			WaitMS: waitMS(s), Reason: fmt.Sprintf("reserve: outside the top %d (%s)", top, reserveWhy(sh.Optimization))})
 	}
 	sort.SliceStable(r.Reserve, func(i, j int) bool {
@@ -578,7 +582,7 @@ func assignBench(in Inputs, category, purpose string, pool []*scored) {
 	}
 	for _, s := range pool {
 		// ":free" twins share the published score of their paid sibling.
-		ids := []string{s.m.ID, strings.TrimSuffix(s.m.ID, ":free")}
+		ids := []string{s.m.ID, strings.TrimSuffix(s.m.ID, ":free"), s.m.WireID(), strings.TrimSuffix(s.m.WireID(), ":free")}
 		var sum, wsum float64
 		var used []string
 		for _, arena := range sortedKeys(weights) {
@@ -862,7 +866,7 @@ func take(list *[]*scored, n int) []*scored {
 func emit(r *Ranking, list []*scored, extra string) {
 	for _, s := range list {
 		c := Candidate{
-			Model: s.m.ID, Score: round(s.score), CostIDR: round4(s.cost), ListCostIDR: round4(s.listCost),
+			Model: s.m.ID, Score: round(s.score), CostUSD: round6(s.cost), ListCostUSD: round6(s.listCost),
 			Billing: s.billing, Bench: round(s.bench), BenchSource: s.source, Flags: s.flags, WaitMS: waitMS(s),
 		}
 		c.Reason = describe(c, extra)
@@ -871,7 +875,7 @@ func emit(r *Ranking, list []*scored, extra string) {
 }
 
 func describe(c Candidate, extra string) string {
-	parts := []string{fmt.Sprintf("cost %.2f", c.CostIDR), fmt.Sprintf("quality %.2f", c.Bench), c.Billing}
+	parts := []string{fmt.Sprintf("cost $%.4f", c.CostUSD), fmt.Sprintf("quality %.2f", c.Bench), c.Billing}
 	s := fmt.Sprintf("score %.3f (%s)", c.Score, strings.Join(parts, ", "))
 	if c.BenchSource != "" && c.BenchSource != "none" {
 		s += " from " + c.BenchSource
@@ -896,6 +900,7 @@ func sortRejected(r *Ranking) {
 func clamp(v float64) float64  { return math.Max(0, math.Min(1, v)) }
 func round(v float64) float64  { return math.Round(v*1000) / 1000 }
 func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
+func round6(v float64) float64 { return math.Round(v*1000000) / 1000000 }
 
 // waitBucket is how coarsely speeds are compared when they break a tie. Two models that answer within a bucket
 // of each other count as equally fast, so the top list does not reshuffle every five minutes over noise.

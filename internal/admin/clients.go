@@ -39,7 +39,7 @@ var optimizationLabel = map[string]string{
 
 var categoryLabel = map[string]string{
 	"chat": "Text", "images": "Image", "videos": "Video", "audio_speech": "Text to speech",
-	"audio_transcription": "Speech to text", "music": "Music", "systemone": "System One", "embeddings": "Embedding",
+	"audio_transcription": "Speech to text", "music": "Music", "systemone": "System One", "embeddings": "Embedding", "rerank": "Rerank",
 }
 
 // presetLabel is what the panel calls a preset's kind: the category's label, or "Voice Conversation" for the chat preset of
@@ -116,9 +116,10 @@ type keyRow struct {
 	LastError    string    `json:"last_error"`
 	LastOK       time.Time `json:"last_ok"`
 	Tier         string    `json:"tier"`
-	State        string    `json:"state"`      // ready | paused | no secret | unchecked
-	Capability   string    `json:"capability"` // "" (a model key) | search
-	Provider     string    `json:"provider"`   // the upstream the key belongs to
+	State        string    `json:"state"`             // ready | paused | no secret | unchecked
+	Capability   string    `json:"capability"`        // "" (a model key) | search
+	Provider     string    `json:"provider"`          // the upstream the key belongs to
+	Clients      []string  `json:"clients,omitempty"` // empty = shared across all clients
 }
 
 // presetRow is the summary of one preset a client holds.
@@ -157,13 +158,20 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 	snap := h.a.Cat.Snapshot()
 	now := time.Now()
 	cfg := h.a.Cfg()
+	fx := cfg.Server.USDIDR
+	if snap != nil && snap.USDIDR > 0 {
+		fx = snap.USDIDR
+	}
 	out := map[string]any{
-		"uptime_s":      int(now.Sub(h.a.Started).Seconds()),
-		"computed_at":   h.a.Rt.Computed(),
-		"routing":       cfg.Routing,
-		"purposes":      purposeOptions(),
-		"optimizations": optimizationOptions(),
-		"categories":    categoryOptions(),
+		"uptime_s":         int(now.Sub(h.a.Started).Seconds()),
+		"computed_at":      h.a.Rt.Computed(),
+		"routing":          cfg.Routing,
+		"purposes":         purposeOptions(),
+		"optimizations":    optimizationOptions(),
+		"categories":       categoryOptions(),
+		"provider_types":   config.ProviderTypes,
+		"display_currency": cfg.Server.DisplayCurrency,
+		"usd_idr":          fx,
 		"requests": map[string]any{
 			"total": h.a.Px.Total.Load(), "failed": h.a.Px.Failed.Load(),
 			"inflight": h.a.Px.Inflight.Load(), "rtk_saved_chars": h.a.Px.RTKSaved.Load(),
@@ -172,9 +180,17 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 	var accts []upstream.AccountStatus
 	accountKeys := map[string]*keyRow{} // provider -> its read-only account key
 	if snap != nil {
-		out["catalog"] = map[string]any{"models": len(snap.Models), "age_s": int(now.Sub(snap.Fetched).Seconds()), "degraded": snap.Degraded, "plans": len(snap.Plans), "tier": snap.Tier, "usd_idr": snap.USDIDR}
+		planCount := 0
+		var plans []string
+		for _, pl := range snap.Plans {
+			planCount += len(pl)
+			for _, p := range pl {
+				plans = append(plans, p.Name)
+			}
+		}
+		out["catalog"] = map[string]any{"models": len(snap.Models), "age_s": int(now.Sub(snap.Fetched).Seconds()), "degraded": snap.Degraded, "plans": planCount, "usd_idr": fx}
 		for _, k := range h.a.Pool.Keys() {
-			if k.Owner() == "" { // a read-only account key
+			if k.ReadOnly() {
 				row := h.keyRow(k, now)
 				accountKeys[k.Provider()] = &row
 			}
@@ -182,14 +198,10 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 		for _, a := range h.a.Pool.Accounts() {
 			accts = append(accts, a.Status(snap, now))
 		}
-		var plans []string
-		for _, p := range snap.Plans {
-			plans = append(plans, p.Name)
-		}
 		out["plan_names"] = plans
 	}
 	out["accounts"] = accts
-	out["providers"] = h.providerOptions(cfg)
+	out["providers"] = h.providerOptions(cfg, now)
 	var keysOut []map[string]any
 	for _, pc := range cfg.ProviderList() {
 		row := accountKeys[pc.ID]
@@ -233,6 +245,7 @@ func (h *Handler) keyRow(k *upstream.Key, now time.Time) keyRow {
 		Name: st.Label, Hint: keyHint(k), HasSecret: st.HasSecret, Probed: k.Probed(), Unrestricted: st.Unrestricted,
 		Allowed: len(st.Learned), Blocked: len(st.Blocked), CooldownEnd: st.CooldownEnd, BreakerEnd: st.BreakerEnd,
 		LastError: st.LastError, LastOK: st.LastOK, Tier: st.Tier, Capability: k.Capability(), Provider: k.Provider(),
+		Clients: st.Clients,
 	}
 	switch {
 	case !row.HasSecret:
@@ -240,9 +253,8 @@ func (h *Handler) keyRow(k *upstream.Key, now time.Time) keyRow {
 	case now.Before(row.CooldownEnd) || now.Before(row.BreakerEnd):
 		row.State = "paused"
 	case row.Capability != "":
-		// A key dedicated to a service is never probed: there is no model list to learn.
 		row.State = "ready"
-	case !row.Probed:
+	case !row.Probed && k.ProviderType() == "kenari":
 		row.State = "unchecked"
 	default:
 		row.State = "ready"
@@ -261,21 +273,20 @@ func keyHint(k *upstream.Key) string {
 }
 
 func (h *Handler) keyRows(cl *config.Client, now time.Time) []keyRow {
-	byName := map[string]*upstream.Key{}
-	// Every key of the client, including the ones dedicated to a service: the panel must show
-	// them, or the owner cannot see what the client is made of.
+	var out []keyRow
 	for _, k := range h.a.Pool.Keys() {
-		if k.Owner() == cl.Name {
-			byName[k.Label()] = k
-		}
-	}
-	out := make([]keyRow, 0, len(cl.Keys))
-	for _, u := range cl.Keys {
-		if k := byName[u.Name]; k != nil {
-			out = append(out, h.keyRow(k, now))
+		if k.ReadOnly() || !k.AllowsClient(cl.Name) {
 			continue
 		}
-		out = append(out, keyRow{Name: u.Name, State: "no secret", Provider: u.ProviderID()})
+		out = append(out, h.keyRow(k, now))
+	}
+	return out
+}
+
+func (h *Handler) providerKeyRows(providerID string, now time.Time) []keyRow {
+	var out []keyRow
+	for _, k := range h.a.Pool.ProviderKeys(providerID) {
+		out = append(out, h.keyRow(k, now))
 	}
 	return out
 }
@@ -417,9 +428,18 @@ func newKey() string {
 
 func cloneConfig(c *config.Config) config.Config {
 	next := *c
+	next.Providers = make([]config.Provider, len(c.Providers))
+	for i, p := range c.Providers {
+		keys := make([]config.ProviderKey, len(p.Keys))
+		for j, k := range p.Keys {
+			k.Clients = append([]string(nil), k.Clients...)
+			keys[j] = k
+		}
+		p.Keys = keys
+		next.Providers[i] = p
+	}
 	next.Clients = make([]config.Client, len(c.Clients))
 	for i, cl := range c.Clients {
-		cl.Keys = append([]config.Upstream(nil), cl.Keys...)
 		cl.Presets = clonePresets(cl.Presets)
 		next.Clients[i] = cl
 	}
@@ -461,7 +481,7 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 			"clients":       h.clientRows(cfg, now, 24*time.Hour),
 			"purposes":      purposeOptions(),
 			"optimizations": optimizationOptions(),
-			"providers":     h.providerOptions(cfg),
+			"providers":     h.providerOptions(cfg, now),
 		})
 		return
 	}
@@ -471,8 +491,9 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 		Purpose  string `json:"purpose"`
 		Enabled  *bool  `json:"enabled"`
 		Note     string `json:"note"`
-		Key      string `json:"key"` // optional API key on create (the built-in provider's)
-		KeyName  string `json:"key_name"`
+		Key      string `json:"key"`      // optional provider key on create
+		KeyName  string `json:"key_name"` // optional name for that key
+		Provider string `json:"provider"` // provider for optional key
 		KeepNote bool   `json:"keep_note"`
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
@@ -495,14 +516,25 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 			purpose = "general"
 		}
 		cl := config.Client{Name: in.Name, Enabled: true, Purpose: purpose, KeyHash: hash, KeyHint: hint, Note: in.Note, Presets: map[string]config.Preset{}}
-		if k := strings.TrimSpace(in.Key); k != "" {
-			name := in.KeyName
-			if name == "" {
-				name = "main"
+		if k := strings.TrimSpace(in.Key); k != "" && len(next.Providers) > 0 {
+			pIdx := 0
+			if in.Provider != "" {
+				for i, p := range next.Providers {
+					if p.ID == in.Provider {
+						pIdx = i
+						break
+					}
+				}
 			}
-			name = strings.Join(strings.Fields(name), "-")
-			secretEnv, secretVal = envName("", in.Name, name), k
-			cl.Keys = append(cl.Keys, config.Upstream{Name: name, KeyEnv: secretEnv})
+			kname := in.KeyName
+			if kname == "" {
+				kname = in.Name
+			}
+			kname = strings.Join(strings.Fields(kname), "-")
+			secretEnv, secretVal = envName(next.Providers[pIdx].ID, kname), k
+			next.Providers[pIdx].Keys = append(next.Providers[pIdx].Keys, config.ProviderKey{
+				Name: kname, KeyEnv: secretEnv, Clients: []string{in.Name},
+			})
 		}
 		next.Clients = append(next.Clients, cl)
 	case "update":
@@ -532,14 +564,26 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 		kept := next.Clients[:0:0]
 		for _, c := range next.Clients {
 			if c.Name == in.Name {
-				for _, k := range c.Keys {
-					_ = config.DeleteSecret(next.Server.SecretsFile, k.KeyEnv)
-				}
 				continue
 			}
 			kept = append(kept, c)
 		}
 		next.Clients = kept
+		for i := range next.Providers {
+			for j := range next.Providers[i].Keys {
+				cs := next.Providers[i].Keys[j].Clients
+				if len(cs) == 0 {
+					continue
+				}
+				filtered := cs[:0:0]
+				for _, cn := range cs {
+					if cn != in.Name {
+						filtered = append(filtered, cn)
+					}
+				}
+				next.Providers[i].Keys[j].Clients = filtered
+			}
+		}
 		key = ""
 	default:
 		jerr(w, 400, "action must be create, update, rotate or delete")
@@ -567,37 +611,39 @@ func (h *Handler) clients(w http.ResponseWriter, r *http.Request) {
 	jok(w, map[string]any{"ok": true, "key": key, "computed_at": h.a.Rt.Computed()})
 }
 
-// ---- kenari keys of a client ----
+// ---- provider keys ----
 
 var nonEnv = regexp.MustCompile(`[^A-Z0-9]+`)
 
-// envName is the secret name of a key. The built-in provider keeps its historic KENARI_KEY_ prefix; another one
-// uses its own id, so two providers cannot collide on a name.
-func envName(provider, client, key string) string {
-	prefix := "KENARI"
-	if provider != "" && provider != config.DefaultProvider {
-		prefix = strings.Trim(nonEnv.ReplaceAllString(strings.ToUpper(provider), "_"), "_")
+// envName builds a unique secret env var name for a provider key.
+func envName(provider, key string) string {
+	prefix := strings.Trim(nonEnv.ReplaceAllString(strings.ToUpper(provider), "_"), "_")
+	if prefix == "" {
+		prefix = "PROVIDER"
 	}
-	return prefix + "_KEY_" + strings.Trim(nonEnv.ReplaceAllString(strings.ToUpper(client+"_"+key), "_"), "_")
+	return prefix + "_KEY_" + strings.Trim(nonEnv.ReplaceAllString(strings.ToUpper(key), "_"), "_")
 }
 
-// providerOption is one upstream as the panel lists it.
+// providerOption is one upstream provider as the panel lists it.
 type providerOption struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	BaseURL string `json:"base_url"`
-	Models  int    `json:"models"`
-	Keys    int    `json:"keys"`
+	ID      string   `json:"id"`
+	Type    string   `json:"type"`
+	BaseURL string   `json:"base_url"`
+	Models  int      `json:"models"`
+	Keys    int      `json:"keys"`
+	KeyRows []keyRow `json:"key_rows"`
 }
 
-// providerOptions lists the providers, the built-in one first, with how many models they list and keys use them.
-// The panel shows a provider choice only when there is more than one.
-func (h *Handler) providerOptions(cfg *config.Config) []providerOption {
+func (h *Handler) providerOptions(cfg *config.Config, now time.Time) []providerOption {
 	var out []providerOption
 	idx := map[string]int{}
 	for _, pc := range cfg.ProviderList() {
 		idx[pc.ID] = len(out)
-		out = append(out, providerOption{ID: pc.ID, Type: pc.Type, BaseURL: pc.BaseURL})
+		krows := h.providerKeyRows(pc.ID, now)
+		if krows == nil {
+			krows = []keyRow{}
+		}
+		out = append(out, providerOption{ID: pc.ID, Type: pc.Type, BaseURL: pc.BaseURL, Keys: len(pc.Keys), KeyRows: krows})
 	}
 	if snap := h.a.Cat.Snapshot(); snap != nil {
 		for _, m := range snap.Models {
@@ -606,50 +652,55 @@ func (h *Handler) providerOptions(cfg *config.Config) []providerOption {
 			}
 		}
 	}
-	for _, cl := range cfg.Clients {
-		for _, u := range cl.Keys {
-			if i, ok := idx[u.ProviderID()]; ok {
-				out[i].Keys++
-			}
-		}
-	}
 	return out
 }
 
 func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Client string `json:"client"`
-		Action string `json:"action"` // add | remove | replace | rename
-		Name   string `json:"name"`
-		New    string `json:"new_name"`
-		Key    string `json:"key"`
-		// Provider is the upstream a new key belongs to; empty is the built-in one.
-		Provider string `json:"provider"`
+		Provider   string   `json:"provider"`
+		Client     string   `json:"client"` // optional legacy/convenience: scopes key to [client]
+		Clients    []string `json:"clients"`
+		Capability string   `json:"capability"`
+		Action     string   `json:"action"` // add | remove | replace | rename | scope
+		Name       string   `json:"name"`
+		New        string   `json:"new_name"`
+		Key        string   `json:"key"`
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
-		jerr(w, 400, "POST {client, action, name, key}")
+		jerr(w, 400, "POST {provider, action, name, key}")
 		return
 	}
 	in.Name, in.Key = strings.Join(strings.Fields(in.Name), "-"), strings.TrimSpace(in.Key)
 	in.New = strings.Join(strings.Fields(in.New), "-")
 	next := cloneConfig(h.a.Cfg())
-	cl := findClient(&next, in.Client)
-	if cl == nil {
-		jerr(w, 404, "no such client")
+	pIdx := -1
+	if in.Provider != "" {
+		for i, p := range next.Providers {
+			if p.ID == in.Provider {
+				pIdx = i
+				break
+			}
+		}
+	} else if len(next.Providers) > 0 {
+		pIdx = 0
+	}
+	if pIdx < 0 {
+		jerr(w, 404, "no such provider")
 		return
 	}
+	prov := &next.Providers[pIdx]
 	switch in.Action {
 	case "add":
 		if in.Name == "" || in.Key == "" {
 			jerr(w, 422, "a name and the key are required")
 			return
 		}
-		prov := ""
-		if in.Provider != "" && in.Provider != config.DefaultProvider {
-			prov = in.Provider // the default stays implicit, so an old reader of the file still understands it
+		clients := in.Clients
+		if len(clients) == 0 && in.Client != "" {
+			clients = []string{in.Client}
 		}
-		env := envName(prov, in.Client, in.Name)
-		cl.Keys = append(cl.Keys, config.Upstream{Name: in.Name, KeyEnv: env, Provider: prov})
+		env := envName(prov.ID, in.Name)
+		prov.Keys = append(prov.Keys, config.ProviderKey{Name: in.Name, KeyEnv: env, Capability: in.Capability, Clients: clients})
 		if err := config.Normalize(&next); err != nil {
 			jerr(w, 422, err.Error())
 			return
@@ -659,25 +710,24 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "rename":
-		// the name of a key is all it has: the secret moves with it.
 		if in.New == "" {
 			jerr(w, 422, "a new name is required")
 			return
 		}
-		for _, k := range cl.Keys {
+		for _, k := range prov.Keys {
 			if k.Name == in.New {
-				jerr(w, 422, fmt.Sprintf("this client already has a key named %q", in.New))
+				jerr(w, 422, fmt.Sprintf("provider %q already has a key named %q", prov.ID, in.New))
 				return
 			}
 		}
 		found := false
-		for i := range cl.Keys {
-			if cl.Keys[i].Name != in.Name {
+		for i := range prov.Keys {
+			if prov.Keys[i].Name != in.Name {
 				continue
 			}
 			found = true
-			old := cl.Keys[i].KeyEnv
-			env := envName(cl.Keys[i].Provider, in.Client, in.New)
+			old := prov.Keys[i].KeyEnv
+			env := envName(prov.ID, in.New)
 			if secret, ok := h.a.Secrets()[old]; ok {
 				if err := config.SetSecret(next.Server.SecretsFile, env, secret); err != nil {
 					jerr(w, 422, err.Error())
@@ -685,14 +735,14 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			_ = config.DeleteSecret(next.Server.SecretsFile, old)
-			cl.Keys[i].Name, cl.Keys[i].KeyEnv = in.New, env
+			prov.Keys[i].Name, prov.Keys[i].KeyEnv = in.New, env
 		}
 		if !found {
 			jerr(w, 404, "no such key")
 			return
 		}
 	case "replace":
-		for _, k := range cl.Keys {
+		for _, k := range prov.Keys {
 			if k.Name == in.Name && in.Key != "" {
 				if err := h.a.SetSecret(k.KeyEnv, in.Key); err != nil {
 					jerr(w, 422, err.Error())
@@ -704,18 +754,31 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 		}
 		jerr(w, 404, "no such key")
 		return
+	case "scope":
+		found := false
+		for i := range prov.Keys {
+			if prov.Keys[i].Name == in.Name {
+				prov.Keys[i].Clients = in.Clients
+				found = true
+				break
+			}
+		}
+		if !found {
+			jerr(w, 404, "no such key")
+			return
+		}
 	case "remove":
-		kept := cl.Keys[:0:0]
-		for _, k := range cl.Keys {
+		kept := prov.Keys[:0:0]
+		for _, k := range prov.Keys {
 			if k.Name == in.Name {
 				_ = config.DeleteSecret(next.Server.SecretsFile, k.KeyEnv)
 				continue
 			}
 			kept = append(kept, k)
 		}
-		cl.Keys = kept
+		prov.Keys = kept
 	default:
-		jerr(w, 400, "action must be add, remove, replace or rename")
+		jerr(w, 400, "action must be add, remove, replace, rename or scope")
 		return
 	}
 	if err := h.a.Apply(&next); err != nil {
@@ -725,19 +788,19 @@ func (h *Handler) keys(w http.ResponseWriter, r *http.Request) {
 	jok(w, map[string]any{"ok": true, "computed_at": h.a.Rt.Computed()})
 }
 
-// accountKeyEnv is the secret name of a provider's account key: the configured one, else the conventional one.
-func accountKeyEnv(pc config.ProviderConn) string {
+// accountKeyEnv is the secret name of a provider's optional read-only account key.
+func accountKeyEnv(pc config.Provider) string {
 	if pc.AccountKeyEnv != "" {
 		return pc.AccountKeyEnv
 	}
 	return strings.Trim(nonEnv.ReplaceAllString(strings.ToUpper(pc.ID), "_"), "_") + "_ACCOUNT_KEY"
 }
 
-// accountKey stores or removes a provider's optional full-access key, used to read plan quota and balance.
+// accountKey stores or removes a provider's optional read-only account key.
 func (h *Handler) accountKey(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Key      string
-		Provider string // empty: the built-in one
+		Provider string
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
 		jerr(w, 400, "POST {key, provider}")
@@ -751,13 +814,9 @@ func (h *Handler) accountKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	env := accountKeyEnv(pc)
-	if pc.ID == config.DefaultProvider {
-		next.Kenari.AccountKeyEnv = env
-	} else {
-		for i := range next.Providers {
-			if next.Providers[i].ID == pc.ID {
-				next.Providers[i].AccountKeyEnv = env
-			}
+	for i := range next.Providers {
+		if next.Providers[i].ID == pc.ID {
+			next.Providers[i].AccountKeyEnv = env
 		}
 	}
 	if k := strings.TrimSpace(in.Key); k != "" {
@@ -776,23 +835,26 @@ func (h *Handler) accountKey(w http.ResponseWriter, r *http.Request) {
 	jok(w, map[string]any{"ok": true})
 }
 
-// providers adds, edits and removes the extra providers (ADR 0040). The built-in one is configured in the
-// `kenari:` section and cannot be removed.
+// providers adds, edits and removes any configured provider.
 func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
 	if r.Method == http.MethodGet {
-		jok(w, map[string]any{"providers": h.providerOptions(h.a.Cfg())})
+		jok(w, map[string]any{"providers": h.providerOptions(h.a.Cfg(), now), "types": config.ProviderTypes})
 		return
 	}
 	var in struct {
 		Action  string `json:"action"` // add | update | remove
 		ID      string `json:"id"`
+		Type    string `json:"type"`
 		BaseURL string `json:"base_url"`
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
-		jerr(w, 400, "POST {action, id, base_url}")
+		jerr(w, 400, "POST {action, id, type, base_url}")
 		return
 	}
-	in.ID, in.BaseURL = strings.ToLower(strings.TrimSpace(in.ID)), strings.TrimSpace(in.BaseURL)
+	in.ID = strings.ToLower(strings.TrimSpace(in.ID))
+	in.Type = strings.ToLower(strings.TrimSpace(in.Type))
+	in.BaseURL = strings.TrimSpace(in.BaseURL)
 	next := cloneConfig(h.a.Cfg())
 	idx := -1
 	for i, p := range next.Providers {
@@ -802,19 +864,26 @@ func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
 	}
 	switch in.Action {
 	case "add":
-		if idx >= 0 || in.ID == config.DefaultProvider {
+		if idx >= 0 {
 			jerr(w, 422, fmt.Sprintf("provider %q already exists", in.ID))
 			return
 		}
-		next.Providers = append(next.Providers, config.Provider{ID: in.ID, Kenari: config.Kenari{BaseURL: in.BaseURL}})
+		if in.Type == "" {
+			in.Type = "openai"
+		}
+		if in.BaseURL == "" {
+			in.BaseURL = config.DefaultBaseURL(in.Type)
+		}
+		next.Providers = append(next.Providers, config.Provider{ID: in.ID, Type: in.Type, BaseURL: in.BaseURL})
 	case "update":
-		switch {
-		case in.ID == config.DefaultProvider:
-			next.Kenari.BaseURL = in.BaseURL
-		case idx < 0:
+		if idx < 0 {
 			jerr(w, 404, "no such provider")
 			return
-		default:
+		}
+		if in.Type != "" {
+			next.Providers[idx].Type = in.Type
+		}
+		if in.BaseURL != "" {
 			next.Providers[idx].BaseURL = in.BaseURL
 		}
 	case "remove":
@@ -822,13 +891,11 @@ func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 404, "no such provider")
 			return
 		}
+		if len(next.Providers[idx].Keys) > 0 {
+			jerr(w, 422, fmt.Sprintf("provider %q still has %d key(s); remove its keys first", in.ID, len(next.Providers[idx].Keys)))
+			return
+		}
 		for _, cl := range next.Clients {
-			for _, k := range cl.Keys {
-				if k.ProviderID() == in.ID {
-					jerr(w, 422, fmt.Sprintf("client %q still has key %q at this provider; remove the key first", cl.Name, k.Name))
-					return
-				}
-			}
 			for name, p := range cl.Presets {
 				for _, m := range p.Models {
 					if strings.HasPrefix(m, in.ID+"/") {
@@ -854,8 +921,8 @@ func (h *Handler) providers(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 422, err.Error())
 		return
 	}
-	go func() { _ = h.a.Cat.Refresh(context.Background()) }() // list the new provider's models now, not in ten minutes
-	jok(w, map[string]any{"ok": true, "providers": h.providerOptions(&next)})
+	go func() { _ = h.a.Cat.Refresh(context.Background()) }()
+	jok(w, map[string]any{"ok": true, "providers": h.providerOptions(&next, now)})
 }
 
 // ---- one client: the whole page in one payload ----
@@ -888,8 +955,8 @@ type presetView struct {
 	Sticky         bool     `json:"sticky"`   // a session keeps one model for its whole life
 	// DailyCapIDR is the most the preset may spend in a day, in rupiah; 0 is no limit (ADR 0043). SpentTodayIDR is
 	// what it has spent since midnight.
-	DailyCapIDR   float64              `json:"daily_cap_idr"`
-	SpentTodayIDR float64              `json:"spent_today_idr"`
+	DailyCapUSD   float64              `json:"daily_cap_usd"`
+	SpentTodayUSD float64              `json:"spent_today_usd"`
 	Ranking       *rank.Ranking        `json:"ranking"`
 	Evictions     map[string]time.Time `json:"evictions"`
 	OutOfService  []route.Out          `json:"out_of_service"` // the same models, with the reason each is out
@@ -949,7 +1016,7 @@ func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
 			Name: n, Category: p.Category, Label: presetLabel(n, p.Category),
 			Optimization: p.Optimization, OptimizationLabel: optimizationLabel[p.Optimization],
 			Models: append([]string{}, p.Models...), AutoModels: auto, FreeModels: free, ExcludedModels: excluded, Excluded: append([]string{}, p.Excluded...), Sticky: p.IsSticky(), AutoAdd: p.IsAutoAdd(),
-			DailyCapIDR: p.DailyCapIDR, SpentTodayIDR: h.a.Px.PresetSpentToday(cl.Name, n),
+			DailyCapUSD: p.DailyCapUSD, SpentTodayUSD: h.a.Px.PresetSpentToday(cl.Name, n),
 			Ranking:      rk[rank.Key(cl.Name, n)],
 			Evictions:    h.a.Rt.Evictions(cl.Name, n, now),
 			OutOfService: h.a.Rt.OutOfService(cl.Name, n, now),
@@ -965,7 +1032,7 @@ func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
 		"purposes":      purposeOptions(),
 		"optimizations": optimizationOptions(),
 		"categories":    categoryOptions(),
-		"providers":     h.providerOptions(cfg),
+		"providers":     h.providerOptions(cfg, now),
 		"computed_at":   h.a.Rt.Computed(),
 		"routing":       cfg.Routing,
 	})
@@ -985,7 +1052,7 @@ func (h *Handler) presets(w http.ResponseWriter, r *http.Request) {
 		Sticky       *bool     `json:"sticky"`        // absent keeps what the preset has
 		AutoAdd      *bool     `json:"auto_add"`      // absent keeps what the preset has
 		Excluded     *[]string `json:"excluded"`      // absent keeps what the preset has
-		DailyCapIDR  *float64  `json:"daily_cap_idr"` // absent keeps what the preset has; 0 removes the cap
+		DailyCapUSD  *float64  `json:"daily_cap_usd"` // absent keeps what the preset has; 0 removes the cap
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
 		jerr(w, 400, "POST {client, action, preset, category, optimization, models, sticky}")
@@ -1055,11 +1122,11 @@ func (h *Handler) presets(w http.ResponseWriter, r *http.Request) {
 		if len(kept) == 0 {
 			kept = nil
 		}
-		dailyCap := cl.Presets[name].DailyCapIDR
-		if in.DailyCapIDR != nil {
-			dailyCap = *in.DailyCapIDR
+		dailyCap := cl.Presets[name].DailyCapUSD
+		if in.DailyCapUSD != nil {
+			dailyCap = *in.DailyCapUSD
 		}
-		cl.Presets[name] = config.Preset{Category: category, Optimization: opt, Models: models, Excluded: kept, Sticky: sticky, AutoAdd: autoAdd, DailyCapIDR: dailyCap}
+		cl.Presets[name] = config.Preset{Category: category, Optimization: opt, Models: models, Excluded: kept, Sticky: sticky, AutoAdd: autoAdd, DailyCapUSD: dailyCap}
 	case "rename":
 		newName := strings.TrimSpace(in.NewName)
 		if newName == "" {
@@ -1132,23 +1199,21 @@ type catalogRow struct {
 	Free          bool           `json:"free"`
 	Billing       string         `json:"billing"` // free | plan | balance
 	Callable      bool           `json:"callable"`
-	InIDR         float64        `json:"in_idr"`
-	OutIDR        float64        `json:"out_idr"`
-	CacheReadIDR  float64        `json:"cache_read_idr"`
-	CacheWriteIDR float64        `json:"cache_write_idr"`
+	InUSD         float64        `json:"in_usd"`
+	OutUSD        float64        `json:"out_usd"`
+	CacheReadUSD  float64        `json:"cache_read_usd"`
+	CacheWriteUSD float64        `json:"cache_write_usd"`
 	HasCacheWrite bool           `json:"has_cache_write"`
 	Lines         []catalog.Line `json:"lines,omitempty"`
-	RefCostIDR    float64        `json:"ref_cost_idr"`
+	RefCostUSD    float64        `json:"ref_cost_usd"`
 	RefCostKnown  bool           `json:"ref_cost_known"`
 	PromoOff      float64        `json:"promo_off"`
 	PromoEnds     *time.Time     `json:"promo_ends,omitempty"`
 	SunsetAt      *time.Time     `json:"sunset_at,omitempty"`
 	Subscriber    bool           `json:"subscriber_only"`
 	Provider      string         `json:"provider"`
-	// MixCostIDR is what one average request of this client would cost on the model, at the client's own token
-	// averages over the last 7 days (chat presets only, and only once the client has enough traffic).
-	MixCostIDR   float64 `json:"mix_cost_idr"`
-	MixCostKnown bool    `json:"mix_cost_known"`
+	MixCostUSD    float64        `json:"mix_cost_usd"`
+	MixCostKnown  bool           `json:"mix_cost_known"`
 	// Reasoning says the model thinks before it answers. EffortLevels are the efforts the catalog publishes for
 	// it, EffortToggle that its reasoning can be switched off, and EffortRefused the efforts this gateway has
 	// seen it answer HTTP 400 to (ADR 0026). The catalog does not predict behaviour, so all three are hints.
@@ -1170,7 +1235,7 @@ func (h *Handler) catalogModels(w http.ResponseWriter, r *http.Request) {
 	if name := q.Get("client"); name != "" {
 		cl = findClient(h.a.Cfg(), name)
 	}
-	out := map[string]any{"category": category, "client": q.Get("client"), "models": []catalogRow{}, "providers": h.providerOptions(h.a.Cfg())}
+	out := map[string]any{"category": category, "client": q.Get("client"), "models": []catalogRow{}, "providers": h.providerOptions(h.a.Cfg(), now)}
 	if snap == nil {
 		jok(w, out)
 		return
@@ -1193,8 +1258,8 @@ func (h *Handler) catalogModels(w http.ResponseWriter, r *http.Request) {
 		row := catalogRow{
 			ID: id, Owner: m.Owner, Endpoint: m.Endpoint, Context: m.Context, Modalities: modalitiesOf(m),
 			ToolCall: m.ToolCall, Free: m.Free, Billing: rank.BillingBalance, Callable: cl == nil,
-			InIDR: m.InIDR, OutIDR: m.OutIDR, CacheReadIDR: m.CachedIDR, CacheWriteIDR: m.CacheWrite,
-			HasCacheWrite: m.CacheWrite > 0, Lines: m.Lines, SunsetAt: m.SunsetAt, Subscriber: m.Subscriber,
+			InUSD: m.InUSD, OutUSD: m.OutUSD, CacheReadUSD: m.CachedUSD, CacheWriteUSD: m.CacheWriteUSD,
+			HasCacheWrite: m.CacheWriteUSD > 0, Lines: m.Lines, SunsetAt: m.SunsetAt, Subscriber: m.Subscriber,
 			Reasoning: m.Reasoning, EffortLevels: m.EffortLevels, EffortToggle: m.EffortToggle,
 			EffortRefused: sortedLevels(refused[id]), Provider: providerOf(m),
 		}
@@ -1206,8 +1271,8 @@ func (h *Handler) catalogModels(w http.ResponseWriter, r *http.Request) {
 		if m.PromoActive(now, 0) {
 			row.PromoOff, row.PromoEnds = m.Promo.PercentOff, &m.Promo.EndsAt
 		}
-		row.RefCostIDR, row.RefCostKnown = rank.RefCost(m, categoryOrEndpoint(category, m), now)
-		row.MixCostIDR, row.MixCostKnown = rank.MixCost(m, mix, now)
+		row.RefCostUSD, row.RefCostKnown = rank.RefCost(m, categoryOrEndpoint(category, m), now)
+		row.MixCostUSD, row.MixCostKnown = rank.MixCost(m, mix, now)
 		rows = append(rows, row)
 	}
 	out["models"] = rows

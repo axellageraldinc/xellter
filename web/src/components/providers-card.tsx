@@ -19,17 +19,30 @@ import { Field, Input } from '@/components/ui/input'
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table'
 import { useToast } from '@/components/ui/toast'
 
-const BUILT_IN = 'kenari'
+const DEFAULT_URLS: Record<string, string> = {
+  openai: 'https://api.openai.com',
+  openrouter: 'https://openrouter.ai/api',
+  anthropic: 'https://api.anthropic.com',
+  gemini: 'https://generativelanguage.googleapis.com',
+  typesafe: 'https://api.typesafe.ai',
+  kenari: 'https://kenari.id',
+}
 
-type Dlg = { kind: 'add' } | { kind: 'url'; id: string; url: string } | { kind: 'account'; id: string }
+type Dlg =
+  | { kind: 'add' }
+  | { kind: 'url'; id: string; type: string; url: string }
+  | { kind: 'account'; id: string }
+  | { kind: 'add-key'; provider: string }
 
 /**
- * ProvidersCard lists the upstreams: the built-in one and any added here. A provider is a name and a base URL;
- * its keys are added to a client, and an optional account key (full access, read-only use) shows its plan.
+ * ProvidersCard manages all configured upstream providers and their API keys.
+ * Keys live under providers (shared across clients by default, or optionally
+ * scoped to specific clients).
  */
 export function ProvidersCard({ data, reload }: { data: Overview; reload: () => Promise<void> }) {
   const toast = useToast()
   const [dlg, setDlg] = React.useState<Dlg | null>(null)
+  const types = data.provider_types ?? ['openai', 'openrouter', 'anthropic', 'gemini', 'typesafe', 'kenari']
 
   const call = async (path: string, body: Record<string, unknown>, ok: string) => {
     try {
@@ -61,39 +74,75 @@ export function ProvidersCard({ data, reload }: { data: Overview; reload: () => 
         <TBody>
           {data.providers.map((p) => {
             const ak = data.account_keys.find((k) => k.provider === p.id)
+            const krows = p.key_rows ?? []
             return (
               <TR key={p.id}>
                 <TD>
-                  <div className="flex items-center gap-2 font-medium">
+                  <div className="flex flex-wrap items-center gap-2 font-medium">
                     {p.id}
+                    <Badge tone="neutral">{p.type}</Badge>
                     {ak?.configured && <Badge tone="success">account key</Badge>}
                   </div>
-                  <div className="mono mt-0.5 max-w-[11rem] truncate text-xs text-text-muted sm:max-w-none">{p.base_url}</div>
+                  <div className="mono mt-0.5 max-w-[14rem] truncate text-xs text-text-muted sm:max-w-none">{p.base_url}</div>
                   <div className="mt-0.5 text-xs text-text-muted">
                     {pl(p.models, 'model')} · {pl(p.keys, 'key')}
                   </div>
+                  {krows.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {krows.map((k) => (
+                        <span
+                          key={k.name}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-bg-subtle px-2 py-0.5 text-xs"
+                        >
+                          <span className="font-medium">{k.name}</span>
+                          {k.hint && <span className="mono text-text-muted">{k.hint}</span>}
+                          {k.clients && k.clients.length > 0 ? (
+                            <span className="text-text-muted">({k.clients.join(', ')})</span>
+                          ) : (
+                            <span className="text-text-muted">(shared)</span>
+                          )}
+                          {k.capability && <Badge tone="neutral">{k.capability}</Badge>}
+                          <button
+                            type="button"
+                            className="ml-0.5 text-text-muted hover:text-danger-text"
+                            title="Remove key"
+                            onClick={() => {
+                              if (confirm(`Remove key “${k.name}” from ${p.id}?`))
+                                void call('keys', { provider: p.id, action: 'remove', name: k.name }, 'Key removed')
+                            }}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </TD>
-                <TD className="text-right">
+                <TD className="text-right align-top">
                   <div className="flex justify-end gap-1">
-                    <Button variant="ghost" size="icon-sm" title="Edit address" onClick={() => setDlg({ kind: 'url', id: p.id, url: p.base_url })}>
+                    <Button variant="ghost" size="sm" title="Add API key" onClick={() => setDlg({ kind: 'add-key', provider: p.id })}>
+                      <Plus className="h-3.5 w-3.5" />
+                      Key
+                    </Button>
+                    <Button variant="ghost" size="icon-sm" title="Edit provider" onClick={() => setDlg({ kind: 'url', id: p.id, type: p.type, url: p.base_url })}>
                       <Pencil />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" title="Account key (reads plan and balance)" onClick={() => setDlg({ kind: 'account', id: p.id })}>
-                      <KeyRound />
-                    </Button>
-                    {p.id !== BUILT_IN && (
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        title="Remove provider"
-                        onClick={() => {
-                          if (confirm(`Remove provider “${p.id}”? Its keys and ticked models must be removed first.`))
-                            void call('providers', { action: 'remove', id: p.id }, 'Provider removed')
-                        }}
-                      >
-                        <Trash2 />
+                    {(p.type === 'kenari' || p.type === 'openrouter') && (
+                      <Button variant="ghost" size="icon-sm" title="Account key (reads plan/balance)" onClick={() => setDlg({ kind: 'account', id: p.id })}>
+                        <KeyRound />
                       </Button>
                     )}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title="Remove provider"
+                      onClick={() => {
+                        if (confirm(`Remove provider “${p.id}”? Its keys and ticked models must be removed first.`))
+                          void call('providers', { action: 'remove', id: p.id }, 'Provider removed')
+                      }}
+                    >
+                      <Trash2 />
+                    </Button>
                   </div>
                 </TD>
               </TR>
@@ -105,21 +154,35 @@ export function ProvidersCard({ data, reload }: { data: Overview; reload: () => 
       {dlg?.kind === 'add' && (
         <ProviderDialog
           title="Add a provider"
-          description="A provider speaks kenari's API and may be any host. Its models are listed as <name>/<model>; add a key for it on a client."
+          description="Choose a provider adapter type and base URL. Models are listed as <name>/<model>; keys added here are shared across clients by default."
           id=""
-          url=""
+          type="openai"
+          types={types}
+          url={DEFAULT_URLS.openai}
           onClose={() => setDlg(null)}
-          onSave={(id, url) => call('providers', { action: 'add', id, base_url: url }, 'Provider added')}
+          onSave={(id, type, url) => call('providers', { action: 'add', id, type, base_url: url }, 'Provider added')}
         />
       )}
       {dlg?.kind === 'url' && (
         <ProviderDialog
-          title={`Address of ${dlg.id}`}
-          description="The root URL of the provider's API."
+          title={`Edit ${dlg.id}`}
+          description="Protocol adapter and root URL of the provider's API."
           id={dlg.id}
+          type={dlg.type}
+          types={types}
           url={dlg.url}
           onClose={() => setDlg(null)}
-          onSave={(id, url) => call('providers', { action: 'update', id, base_url: url }, 'Address saved')}
+          onSave={(id, type, url) => call('providers', { action: 'update', id, type, base_url: url }, 'Provider updated')}
+        />
+      )}
+      {dlg?.kind === 'add-key' && (
+        <ProviderKeyDialog
+          provider={dlg.provider}
+          clients={data.clients.map((c) => c.name)}
+          onClose={() => setDlg(null)}
+          onSave={(name, key, clients) =>
+            call('keys', { provider: dlg.provider, action: 'add', name, key, clients }, 'Key added')
+          }
         />
       )}
       {dlg?.kind === 'account' && (
@@ -138,6 +201,8 @@ function ProviderDialog({
   title,
   description,
   id: id0,
+  type: type0,
+  types,
   url: url0,
   onClose,
   onSave,
@@ -145,11 +210,14 @@ function ProviderDialog({
   title: string
   description: string
   id: string
+  type: string
+  types: string[]
   url: string
   onClose: () => void
-  onSave: (id: string, url: string) => Promise<void>
+  onSave: (id: string, type: string, url: string) => Promise<void>
 }) {
   const [id, setId] = React.useState(id0)
+  const [type, setType] = React.useState(type0)
   const [url, setUrl] = React.useState(url0)
   const [busy, setBusy] = React.useState(false)
   return (
@@ -162,9 +230,29 @@ function ProviderDialog({
         <DialogBody className="space-y-4">
           {!id0 && (
             <Field label="Name" hint="Lowercase letters, digits and dashes. It prefixes the provider's models." htmlFor="prov-id">
-              <Input id="prov-id" value={id} onChange={(e) => setId(e.target.value.toLowerCase())} autoFocus />
+              <Input id="prov-id" value={id} placeholder="openrouter" onChange={(e) => setId(e.target.value.toLowerCase())} autoFocus />
             </Field>
           )}
+          <Field label="Type" htmlFor="prov-type">
+            <select
+              id="prov-type"
+              className="w-full rounded-md border border-border-default bg-bg-surface px-3 py-2 text-sm"
+              value={type}
+              onChange={(e) => {
+                const next = e.target.value
+                setType(next)
+                if (!id0 || url === DEFAULT_URLS[type]) {
+                  setUrl(DEFAULT_URLS[next] ?? '')
+                }
+              }}
+            >
+              {types.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </Field>
           <Field label="Base URL" htmlFor="prov-url">
             <Input id="prov-url" value={url} placeholder="https://api.example.com" onChange={(e) => setUrl(e.target.value)} />
           </Field>
@@ -178,7 +266,77 @@ function ProviderDialog({
             disabled={busy || !id.trim() || !url.trim()}
             onClick={async () => {
               setBusy(true)
-              await onSave(id.trim(), url.trim())
+              await onSave(id.trim(), type, url.trim())
+              setBusy(false)
+            }}
+          >
+            Save
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ProviderKeyDialog({
+  provider,
+  clients,
+  onClose,
+  onSave,
+}: {
+  provider: string
+  clients: string[]
+  onClose: () => void
+  onSave: (name: string, key: string, clients: string[]) => Promise<void>
+}) {
+  const [name, setName] = React.useState('main')
+  const [key, setKey] = React.useState('')
+  const [scope, setScope] = React.useState<string>('')
+  const [busy, setBusy] = React.useState(false)
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Add API key to {provider}</DialogTitle>
+          <DialogDescription>
+            Keys are shared across all clients by default, or you can restrict a key to a single client. Stored in the server&apos;s secrets file only.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="space-y-4">
+          <Field label="Key name" htmlFor="pkey-name">
+            <Input id="pkey-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          </Field>
+          <Field label="API key" htmlFor="pkey-val">
+            <Input id="pkey-val" type="password" autoComplete="off" placeholder="sk-…" value={key} onChange={(e) => setKey(e.target.value)} />
+          </Field>
+          {clients.length > 0 && (
+            <Field label="Client scope" hint="Leave as all clients to share this key." htmlFor="pkey-scope">
+              <select
+                id="pkey-scope"
+                className="w-full rounded-md border border-border-default bg-bg-surface px-3 py-2 text-sm"
+                value={scope}
+                onChange={(e) => setScope(e.target.value)}
+              >
+                <option value="">All clients (shared)</option>
+                {clients.map((c) => (
+                  <option key={c} value={c}>
+                    Only {c}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || !name.trim() || !key.trim()}
+            onClick={async () => {
+              setBusy(true)
+              await onSave(name.trim(), key.trim(), scope ? [scope] : [])
               setBusy(false)
             }}
           >
@@ -209,8 +367,7 @@ function AccountKeyDialog({
         <DialogHeader>
           <DialogTitle>Account key of {provider}</DialogTitle>
           <DialogDescription>
-            A full-access key of your account. It is only used to read plan quota and balance, never to serve a request. It is
-            stored on this server only.
+            Optional read-only key used to read plan quota and balance, never to serve requests. Stored on this server only.
           </DialogDescription>
         </DialogHeader>
         <DialogBody>

@@ -30,7 +30,7 @@ export function ClientDetailPage() {
   const [d, setD] = React.useState<ClientDetail | null>(null)
   const [adding, setAdding] = React.useState<CategoryOption | null>(null)
   const [addKeyOpen, setAddKeyOpen] = React.useState(false)
-  const [renameKeyName, setRenameKeyName] = React.useState<string | null>(null)
+  const [renameKey, setRenameKey] = React.useState<{ provider: string; name: string } | null>(null)
   const [newKey, setNewKey] = React.useState<{ client: string; key: string } | null>(null)
   const nav = useNavigate()
   const toast = useToast()
@@ -187,7 +187,7 @@ export function ClientDetailPage() {
                             variant="ghost"
                             size="icon-sm"
                             title="Rename key"
-                            onClick={() => setRenameKeyName(k.name)}
+                            onClick={() => setRenameKey({ provider: k.provider, name: k.name })}
                           >
                             <Pencil />
                           </Button>
@@ -200,7 +200,7 @@ export function ClientDetailPage() {
                               try {
                                 await api('keys', {
                                   method: 'POST',
-                                  body: { client: d.client.name, action: 'remove', name: k.name },
+                                  body: { provider: k.provider, client: d.client.name, action: 'remove', name: k.name },
                                 })
                                 toast.push('Key removed')
                                 await load()
@@ -357,13 +357,14 @@ export function ClientDetailPage() {
           }}
         />
       )}
-      {renameKeyName !== null && (
+      {renameKey !== null && (
         <RenameKeyDialog
+          provider={renameKey.provider}
           client={d.client.name}
-          name={renameKeyName}
-          onClose={() => setRenameKeyName(null)}
+          name={renameKey.name}
+          onClose={() => setRenameKey(null)}
           onDone={async () => {
-            setRenameKeyName(null)
+            setRenameKey(null)
             toast.push('Key renamed')
             await load()
           }}
@@ -478,7 +479,7 @@ function AddKeyDialog({
   onClose: () => void
   onDone: () => void
 }) {
-  const [provider, setProvider] = React.useState(providers[0]?.id ?? 'kenari')
+  const [provider, setProvider] = React.useState(providers[0]?.id ?? '')
   const [name, setName] = React.useState('main')
   const [key, setKey] = React.useState('')
   const [busy, setBusy] = React.useState(false)
@@ -553,11 +554,13 @@ function AddKeyDialog({
 
 /** RenameKeyDialog renames the one thing a key has besides its value. */
 function RenameKeyDialog({
+  provider,
   client,
   name,
   onClose,
   onDone,
 }: {
+  provider: string
   client: string
   name: string
   onClose: () => void
@@ -593,7 +596,7 @@ function RenameKeyDialog({
               setBusy(true)
               setError('')
               try {
-                await api('keys', { method: 'POST', body: { client, action: 'rename', name, new_name: value } })
+                await api('keys', { method: 'POST', body: { provider, client, action: 'rename', name, new_name: value } })
                 onDone()
               } catch (e) {
                 setError((e as Error).message)

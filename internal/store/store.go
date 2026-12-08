@@ -183,6 +183,25 @@ func Open(dir string) (*Store, error) {
 			}
 		}
 	}
+	// One-time non-destructive migration of legacy IDR costs in SQLite to canonical USD.
+	var migrated string
+	_ = db.QueryRow(`SELECT v FROM kv WHERE k='currency_migrated_usd'`).Scan(&migrated)
+	if migrated == "" {
+		var reqN int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM requests`).Scan(&reqN)
+		var balN int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM balance_log`).Scan(&balN)
+		if reqN > 0 || balN > 0 {
+			if tx, err := db.Begin(); err == nil {
+				_, _ = tx.Exec(`UPDATE requests SET cost = cost / 17500.0 WHERE cost != 0`)
+				_, _ = tx.Exec(`UPDATE balance_log SET idr = idr / 17500.0 WHERE idr != 0`)
+				_, _ = tx.Exec(`INSERT OR REPLACE INTO kv(k,v) VALUES('currency_migrated_usd','1')`)
+				_ = tx.Commit()
+			}
+		} else {
+			_, _ = db.Exec(`INSERT OR REPLACE INTO kv(k,v) VALUES('currency_migrated_usd','1')`)
+		}
+	}
 	s := &Store{db: db, logC: make(chan Request, 1024), stop: make(chan struct{})}
 	s.wg.Add(1)
 	go s.writer()
@@ -394,7 +413,7 @@ type UsageRow struct {
 	InTok    int64   `json:"in_tok"`
 	OutTok   int64   `json:"out_tok"`
 	Cached   int64   `json:"cached_tok"`
-	Cost     float64 `json:"cost_idr"`
+	Cost     float64 `json:"cost_usd"`
 	AvgLat   float64 `json:"avg_latency_ms"`
 	P99Lat   int     `json:"p99_latency_ms"` // 99th percentile of the answered calls' total time; 0 = none answered
 	RTKSaved int64   `json:"rtk_saved"`
@@ -413,7 +432,7 @@ var usageCols = map[string]string{
 type UnitSpend struct {
 	Unit  string  `json:"unit"`
 	Units float64 `json:"units"`
-	Cost  float64 `json:"cost_idr"`
+	Cost  float64 `json:"cost_usd"`
 	// The tokens and RTK characters of these calls, which matter for "systemone": it is chat-shaped, but it is a
 	// service with its own price, so its tokens must leave the text side of a comparison.
 	InTok, OutTok, CachedTok, RTKSaved int64
@@ -435,6 +454,7 @@ func (s *Store) MediaSpend(group string, since time.Time, client, preset string)
 		SELECT %s k, cost, in_tok, out_tok, cached_tok, rtk_saved,
 		CASE WHEN unit IS NOT NULL AND unit!='' THEN unit
 			WHEN path LIKE '/v1/systemone%%' THEN 'systemone'
+			WHEN path LIKE '/v1/rerank%%' THEN 'rerank'
 			WHEN model='x/search' THEN 'service'
 			WHEN path LIKE '/v1/images%%' THEN 'image'
 			WHEN path LIKE '/v1/music%%' THEN 'song'
@@ -593,7 +613,7 @@ type RecentRow struct {
 	TTFTMS    int     `json:"ttft_ms"`
 	InTok     int     `json:"in_tok"`
 	OutTok    int     `json:"out_tok"`
-	Cost      float64 `json:"cost_idr"`
+	Cost      float64 `json:"cost_usd"`
 	Billing   string  `json:"billing"`
 	Attempt   int     `json:"attempt"`
 	RTKSaved  int     `json:"rtk_saved"`
@@ -634,7 +654,7 @@ type CallRow struct {
 	OutTok   int64   `json:"out_tok"`
 	Cached   int64   `json:"cached_tok"`
 	RTKSaved int64   `json:"rtk_saved"`
-	Cost     float64 `json:"cost_idr"`
+	Cost     float64 `json:"cost_usd"`
 	// LatencyMS is the call's own total time, from request to the last byte.
 	LatencyMS int `json:"latency_ms"`
 }
@@ -990,7 +1010,7 @@ type SessionUsage struct {
 	InTok     int64    `json:"in_tok"`
 	OutTok    int64    `json:"out_tok"`
 	Cached    int64    `json:"cached_tok"`
-	Cost      float64  `json:"cost_idr"`
+	Cost      float64  `json:"cost_usd"`
 	FirstTS   int64    `json:"first_ts"`
 	LastTS    int64    `json:"last_ts"`
 	LastModel string   `json:"last_model"`
@@ -1234,7 +1254,7 @@ type SearchSummary struct {
 	OK      int     `json:"ok"`       // answered and charged
 	Failed  int     `json:"failed"`   // gave up after the retries; not charged
 	Retries int     `json:"retries"`  // extra attempts spent on 503/429, all free
-	Cost    float64 `json:"cost_idr"` // what the successful calls were worth
+	Cost    float64 `json:"cost_usd"` // what the successful calls were worth
 	AvgMS   int     `json:"avg_ms"`   // mean latency of the successful calls
 	Model   string  `json:"model"`    // the model the upstream reported on the newest call that named one
 	LastTS  int64   `json:"last_ts"`  // newest call, unix ms
@@ -1277,8 +1297,8 @@ func (s *Store) LogBalance(account string, idr float64, at time.Time) {
 // a floor. Samples is how many readings the window held (the one just before it included), Covered how much of
 // the window they span.
 type BalanceMove struct {
-	Spent    float64       `json:"spent_idr"`
-	ToppedUp float64       `json:"topped_up_idr"`
+	Spent    float64       `json:"spent_usd"`
+	ToppedUp float64       `json:"topped_up_usd"`
 	Samples  int           `json:"samples"`
 	Covered  time.Duration `json:"covered_ns"`
 }

@@ -5,35 +5,33 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/proxy"
 	"github.com/axellageraldinc/xellter/internal/rank"
 )
 
-// twoProviders is the setup of ADR 0040: the built-in provider and a second one called "alt", each with its own
-// fake upstream. The client "multi" has one key at each; "solo" has a kenari key only; "altonly" an alt key only.
 func twoProviders(t *testing.T) (*env, *fake) {
 	t.Helper()
 	alt := newFake(t)
 	e := setupWith(t, func(c *config.Config) {
-		c.Providers = []config.Provider{{ID: "alt", Kenari: config.Kenari{BaseURL: alt.srv.URL}}}
+		c.Providers[0].Keys = append(c.Providers[0].Keys,
+			config.ProviderKey{Name: "multi-k", KeyEnv: "KEY_MULTI", Clients: []string{"multi"}},
+			config.ProviderKey{Name: "solo-k", KeyEnv: "KEY_SOLO", Clients: []string{"solo"}},
+		)
+		c.Providers = append(c.Providers, config.Provider{
+			ID: "alt", Type: "kenari", BaseURL: alt.srv.URL, UserAgent: "test",
+			Keys: []config.ProviderKey{{Name: "multi-a", KeyEnv: "ALT_KEY_MULTI", Clients: []string{"multi"}}},
+		})
 		c.Clients = append(c.Clients,
 			config.Client{Name: "multi", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-multi"),
-				Keys: []config.Upstream{{Name: "k", KeyEnv: "KEY_MULTI"}, {Name: "a", KeyEnv: "ALT_KEY_MULTI", Provider: "alt"}},
 				Presets: map[string]config.Preset{
 					"own":   {Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b"}, Excluded: noAuto},
 					"other": {Category: "chat", Optimization: "cheapest", Models: []string{"alt/cheap-b"}, Excluded: noAuto},
 				}},
 			config.Client{Name: "solo", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-solo"),
-				Keys:    []config.Upstream{{Name: "k", KeyEnv: "KEY_SOLO"}},
 				Presets: map[string]config.Preset{"other": {Category: "chat", Optimization: "cheapest", Models: []string{"alt/cheap-b"}}}},
 		)
-	}, func(f *fake) catalog.Source {
-		return catalog.Merge(
-			catalog.Named{ID: "kenari", Src: &catalog.Kenari{BaseURL: f.srv.URL, UA: "test", HTTP: f.srv.Client()}},
-			catalog.Named{ID: "alt", Src: &catalog.Kenari{BaseURL: alt.srv.URL, UA: "test", HTTP: alt.srv.Client()}})
-	})
+	}, nil)
 	for k, v := range map[string]string{"KEY_MULTI": "secret-multi", "ALT_KEY_MULTI": "secret-alt", "KEY_SOLO": "secret-solo"} {
 		if err := e.a.SetSecret(k, v); err != nil {
 			t.Fatal(err)
@@ -122,31 +120,13 @@ func TestAKeyOfAnotherProviderIsNotUsed(t *testing.T) {
 	}
 }
 
-// A file written before providers existed loads unchanged: no providers section, keys without a provider.
-func TestAnOldConfigHasOnlyTheBuiltInProvider(t *testing.T) {
+func TestDuplicateProviderIDIsRefused(t *testing.T) {
 	cfg := config.Default()
-	if err := config.Normalize(cfg); err != nil {
-		t.Fatal(err)
+	cfg.Providers = []config.Provider{
+		{ID: "openai", Type: "openai", BaseURL: "https://api.openai.com"},
+		{ID: "openai", Type: "openai", BaseURL: "https://api.openai.com"},
 	}
-	list := cfg.ProviderList()
-	if len(list) != 1 || list[0].ID != "kenari" || list[0].BaseURL != "https://kenari.id" {
-		t.Fatalf("providers: %+v", list)
-	}
-	if got := (config.Upstream{Name: "k", KeyEnv: "X"}).ProviderID(); got != "kenari" {
-		t.Fatalf("a key without a provider belongs to %q", got)
-	}
-}
-
-// A key naming a provider that is not configured is refused when the configuration loads, not at request time.
-func TestAKeyOfAnUnknownProviderIsRefused(t *testing.T) {
-	cfg := config.Default()
-	cfg.Clients = []config.Client{{Name: "x", Enabled: true, Keys: []config.Upstream{{Name: "k", KeyEnv: "K", Provider: "nope"}}}}
-	if err := config.Normalize(cfg); err == nil || !strings.Contains(err.Error(), "unknown provider") {
-		t.Fatalf("got %v", err)
-	}
-	cfg = config.Default()
-	cfg.Providers = []config.Provider{{ID: "kenari", Kenari: config.Kenari{BaseURL: "http://x"}}}
 	if err := config.Normalize(cfg); err == nil {
-		t.Fatal("the id of the built-in provider must be refused for a second one")
+		t.Fatal("duplicate provider id must be refused")
 	}
 }

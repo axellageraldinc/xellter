@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, Coins, RefreshCw, Wallet, Zap } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { Account, Overview, ProviderOption, Usage } from '@/lib/types'
-import { idr, left, num, pl } from '@/lib/format'
+import { left, money, num, pl, setDisplayCurrency } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -37,6 +37,7 @@ export function OverviewPage() {
     // chart both read it. /api/usage returns a bare array of buckets and has no totals,
     // which left every number on this page at zero.
     const [o, u] = await Promise.all([api<Overview>('overview'), api<Usage>('usage/drill?window=24h')])
+    setDisplayCurrency(o.display_currency, o.usd_idr)
     setData(o)
     setUsage(u)
   }, [])
@@ -122,7 +123,7 @@ export function OverviewPage() {
           value={t.requests ? ((t.errors ?? 0) / t.requests * 100).toFixed(1) + '%' : '0%'}
           label="failed in 24 h"
         />
-        <Stat icon={Coins} tone="accent" value={'Rp ' + idr(t.cost_idr)} label="at list price, 24 h" />
+        <Stat icon={Coins} tone="accent" value={money(t.cost_usd)} label="at list price, 24 h" />
         <Stat
           icon={Wallet}
           tone="success"
@@ -183,7 +184,7 @@ export function OverviewPage() {
                     {pl(c.keys.length, 'key')} · {pl(c.presets.length, 'preset')}
                   </TD>
                   <TD className="tabular text-right">{num(c.requests_24h)}</TD>
-                  <TD className="tabular text-right">Rp {idr(c.cost_24h)}</TD>
+                  <TD className="tabular text-right">{money(c.cost_24h)}</TD>
                 </TR>
               ))}
             </TBody>
@@ -198,16 +199,15 @@ export function OverviewPage() {
 /** PlanCard is one provider's plan windows and balance. A provider with no key yet says so instead. */
 function PlanCard({ provider, account, multi }: { provider: ProviderOption; account?: Account; multi: boolean }) {
   const live = account?.plan_source === 'api'
-  const empty = !account || (!account.plan && !(account.balance_idr && account.balance_idr > 0) && Object.keys(account.windows ?? {}).length === 0)
+  const empty = !account || (!account.plan && !(account.balance_usd && account.balance_usd > 0) && Object.keys(account.windows ?? {}).length === 0)
   if (empty) {
-    // nothing to chart: one quiet line instead of a card of zeros
     return (
       <Card>
         <CardContent className="py-3 text-xs text-text-muted">
           <span className="font-medium text-text-secondary">{provider.id}</span>
           {provider.keys === 0
-            ? ': no key yet. Add one to a client to read its plan and balance.'
-            : ': no plan reported. Add its account key (Providers, below) to read plan and balance.'}
+            ? ': no API key yet. Add one under Providers below.'
+            : ': active.'}
         </CardContent>
       </Card>
     )
@@ -227,13 +227,13 @@ function PlanCard({ provider, account, multi }: { provider: ProviderOption; acco
             {account.windows && Object.keys(account.windows).length > 0 ? (
               WINDOW_ORDER.filter((n) => account.windows?.[n]).map((name) => {
                 const w = account.windows![name]
-                const pct = w.budget_rp > 0 ? Math.min(100, (w.used_rp / w.budget_rp) * 100) : 0
+                const pct = w.budget_usd > 0 ? Math.min(100, (w.used_usd / w.budget_usd) * 100) : 0
                 return (
                   <div key={name}>
                     <div className="mb-1 flex justify-between text-xs">
                       <span className="text-text-secondary">{WINDOW_LABEL[name] ?? name}</span>
                       <span className="tabular text-text-muted">
-                        Rp {idr(w.used_rp)} of {idr(w.budget_rp)}
+                        {money(w.used_usd)} of {money(w.budget_usd)}
                       </span>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-surface-muted">
@@ -253,10 +253,10 @@ function PlanCard({ provider, account, multi }: { provider: ProviderOption; acco
                 {provider.id} has not reported the plan windows yet. Add its account key (Providers, below) to read them.
               </p>
             )}
-            {account.balance_idr !== undefined && account.balance_idr > 0 && (
+            {account.balance_usd !== undefined && account.balance_usd > 0 && (
               <div className="flex justify-between border-t border-border pt-3 text-xs">
                 <span className="text-text-secondary">Balance</span>
-                <span className="tabular font-medium">Rp {idr(account.balance_idr)}</span>
+                <span className="tabular font-medium">{money(account.balance_usd)}</span>
               </div>
             )}
           </>

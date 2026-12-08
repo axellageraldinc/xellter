@@ -13,10 +13,9 @@ func TestMinimalYAMLWorksAndDefaultsFill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Server.Listen != "127.0.0.1:8480" || c.Kenari.AccountKeyEnv != "KENARI_ACCOUNT_KEY" {
-		t.Fatalf("defaults missing: %+v", c.Clients[0].Keys[0])
+	if c.Server.Listen != "127.0.0.1:8480" || len(c.Providers) != 1 || len(c.Providers[0].Keys) != 1 {
+		t.Fatalf("defaults or key migration missing: %+v", c.Providers)
 	}
-	// the routing constants keep their defaults, and a client with no purpose is general
 	if c.Routing.TopModels != 10 || c.Routing.EvictErrors != 3 {
 		t.Fatalf("routing defaults missing: %+v", c.Routing)
 	}
@@ -31,7 +30,7 @@ func TestMinimalYAMLWorksAndDefaultsFill(t *testing.T) {
 func TestPresetNamesCoverEveryCategory(t *testing.T) {
 	want := map[string]string{
 		"chat": "text", "images": "image", "videos": "video", "audio_speech": "tts",
-		"audio_transcription": "stt", "music": "music", "systemone": "systemone", "embeddings": "embedding",
+		"audio_transcription": "stt", "music": "music", "systemone": "systemone", "embeddings": "embedding", "rerank": "rerank",
 	}
 	if len(Categories) != len(want) {
 		t.Fatalf("categories: %v", Categories)
@@ -72,19 +71,19 @@ func TestPresetNamesCoverEveryCategory(t *testing.T) {
 
 func TestValidationCatchesMistakes(t *testing.T) {
 	cases := map[string]string{
-		"bad secret name":          "clients:\n  - name: x\n    keys:\n      - {name: main, key_env: sk-live-123}\n",
-		"duplicate key in client":  "clients:\n  - name: x\n    keys:\n      - {name: a, key_env: K1}\n      - {name: a, key_env: K2}\n",
-		"secret shared by clients": "clients:\n  - name: x\n    keys:\n      - {name: a, key_env: K1}\n  - name: y\n    keys:\n      - {name: a, key_env: K1}\n",
-		"duplicate client":         "clients:\n  - {name: x}\n  - {name: x}\n",
-		"bad purpose":              "clients:\n  - {name: x, purpose: telepathy}\n",
-		"bad preset name":          "clients:\n  - name: x\n    presets:\n      'a b': {category: chat, optimization: balanced}\n",
-		"preset of no category":    "clients:\n  - name: x\n    presets:\n      budget: {optimization: balanced}\n",
-		"preset of the wrong kind": "clients:\n  - name: x\n    presets:\n      text: {category: images, optimization: balanced}\n",
-		"bad optimization":         "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: cheapestest}\n",
-		"model listed twice":       "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced, models: [a, a]}\n",
-		"empty model id":           "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced, models: ['  ']}\n",
-		"bad account key env":      "kenari: {account_key_env: not-an-env}\n",
-		"top_models out of range":  "routing: {top_models: 51}\n",
+		"bad secret name":           "providers:\n  - id: p\n    type: openai\n    keys:\n      - {name: main, key_env: sk-live-123}\n",
+		"duplicate key in provider": "providers:\n  - id: p\n    type: openai\n    keys:\n      - {name: a, key_env: K1}\n      - {name: a, key_env: K2}\n",
+		"secret shared by keys":     "providers:\n  - id: p\n    type: openai\n    keys:\n      - {name: a, key_env: K1}\n      - {name: b, key_env: K1}\n",
+		"duplicate client":          "clients:\n  - {name: x}\n  - {name: x}\n",
+		"bad purpose":               "clients:\n  - {name: x, purpose: telepathy}\n",
+		"bad preset name":           "clients:\n  - name: x\n    presets:\n      'a b': {category: chat, optimization: balanced}\n",
+		"preset of no category":     "clients:\n  - name: x\n    presets:\n      budget: {optimization: balanced}\n",
+		"preset of the wrong kind":  "clients:\n  - name: x\n    presets:\n      text: {category: images, optimization: balanced}\n",
+		"bad optimization":          "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: cheapestest}\n",
+		"model listed twice":        "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced, models: [a, a]}\n",
+		"empty model id":            "clients:\n  - name: x\n    presets:\n      text: {category: chat, optimization: balanced, models: ['  ']}\n",
+		"bad account key env":       "kenari: {account_key_env: not-an-env}\n",
+		"top_models out of range":   "routing: {top_models: 51}\n",
 	}
 	for name, y := range cases {
 		if _, err := Parse([]byte(y)); err == nil {
@@ -116,9 +115,12 @@ func TestSaveKeepsHistoryAndNeverStoresSecrets(t *testing.T) {
 	file := filepath.Join(dir, "xellter.yaml")
 	c := Default()
 	c.Server.DataDir = filepath.Join(dir, "data")
+	c.Providers = []Provider{{
+		ID: "openai", Type: "openai", BaseURL: "https://api.openai.com",
+		Keys: []ProviderKey{{Name: "main", KeyEnv: "OPENAI_KEY_MAIN"}},
+	}}
 	c.Clients = []Client{{
 		Name: "babu", Enabled: true, Purpose: "coding",
-		Keys:    []Upstream{{Name: "main", KeyEnv: "KENARI_KEY_BABU_MAIN"}},
 		Presets: map[string]Preset{"text": {Category: "chat", Optimization: "balanced", Models: []string{"cheap-b", "pro-c"}}},
 	}}
 	hist := &memHistory{}
@@ -383,26 +385,16 @@ func TestClientsMoveToTheStoreAndOutOfTheFile(t *testing.T) {
 	}
 }
 
-func TestProviderCurrencyToRupiah(t *testing.T) {
-	cases := []struct {
-		k      Kenari
-		usd    float64
-		want   float64
-		wantOK bool
-	}{
-		{Kenari{}, 17500, 1, true},
-		{Kenari{Currency: "idr"}, 0, 1, true},
-		{Kenari{Currency: "USD"}, 17500, 17500, true},
-		{Kenari{Currency: "USD", IDRPerUnit: 16000}, 17500, 16000, true},
-		{Kenari{Currency: "USD"}, 0, 0, false},
-		{Kenari{Currency: "EUR"}, 17500, 0, false},
-		{Kenari{Currency: "EUR", IDRPerUnit: 19000}, 0, 19000, true},
+func TestLegacyKenariMigration(t *testing.T) {
+	c, err := Parse([]byte("kenari:\n  base_url: https://kenari.id\n  account_key_env: KENARI_ACCOUNT_KEY\nalerts:\n  spend_spike_min_idr: 35000\n"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for i, c := range cases {
-		got, ok := c.k.IDRRate(c.usd)
-		if got != c.want || ok != c.wantOK {
-			t.Errorf("case %d: got %v,%v want %v,%v", i, got, ok, c.want, c.wantOK)
-		}
+	if len(c.Providers) != 1 || c.Providers[0].ID != "kenari" || c.Providers[0].Type != "kenari" || !c.Providers[0].BareIDs {
+		t.Fatalf("expected migrated kenari provider: %+v", c.Providers)
+	}
+	if c.Alerts.SpikeMinUSD != 2.0 {
+		t.Fatalf("expected migrated spike_min_usd=2.0, got %v", c.Alerts.SpikeMinUSD)
 	}
 }
 

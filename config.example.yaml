@@ -1,68 +1,87 @@
 # xellter example configuration. Copy to xellter.yaml (git-ignored) or let the
-# admin panel create and edit it. Almost everything has a working default, so a
-# minimal file is fine. See docs/configuration.md.
+# admin panel create and edit it. Almost everything has a working default.
 
 server:
-  listen: 127.0.0.1:8480          # put `tailscale serve` / a reverse proxy in front
+  listen: 127.0.0.1:8480          # put `tailscale serve` or a reverse proxy in front
   data_dir: data                  # SQLite, catalog cache, secrets, config history (relative to this file)
-  admin_hosts: [localhost, 127.0.0.1, my-host.my-tailnet.ts.net]  # Host headers allowed to open the panel
+  admin_hosts: [localhost, 127.0.0.1, my-host.my-tailnet.ts.net]
   trusted_proxy: true             # honour X-Forwarded-For/Proto from the proxy in front
+  display_currency: USD           # USD (default) or IDR
 
-kenari:
-  base_url: https://kenari.id
-  # Optional full-access key of your kenari account. Put its value in data/secrets.env
-  # (KENARI_ACCOUNT_KEY=kn-...) or paste it in the panel. It only reads plan, usage
-  # and balance; it is never used to serve requests.
-  account_key_env: KENARI_ACCOUNT_KEY
+# Upstream providers. Supported types: openai, openrouter, anthropic, gemini, typesafe, kenari.
+# Keys live under providers (shared across all clients by default; set `clients: [app]` to scope a key).
+# Secret values are stored in data/secrets.env, never in this file.
+providers:
+  - id: openai
+    type: openai
+    base_url: https://api.openai.com
+    keys:
+      - name: main
+        key_env: OPENAI_KEY_MAIN
 
-# Spending notices (ADR 0041). A client alerts when its last hour costs this many times its usual hour and at least
-# this many rupiah. Nothing is blocked. A factor of 0 or less switches it off; the webhook is optional.
+  # - id: openrouter
+  #   type: openrouter
+  #   base_url: https://openrouter.ai/api
+  #   keys:
+  #     - name: main
+  #       key_env: OPENROUTER_KEY_MAIN
+
+  # - id: anthropic
+  #   type: anthropic
+  #   base_url: https://api.anthropic.com
+  #   keys:
+  #     - name: main
+  #       key_env: ANTHROPIC_KEY_MAIN
+
+  # - id: gemini
+  #   type: gemini
+  #   base_url: https://generativelanguage.googleapis.com
+  #   keys:
+  #     - name: main
+  #       key_env: GEMINI_KEY_MAIN
+
+  # - id: typesafe
+  #   type: typesafe
+  #   base_url: https://api.typesafe.ai
+  #   keys:
+  #     - name: main
+  #       key_env: TYPESAFE_KEY_MAIN
+
+# Spending notices (ADR 0041). A client alerts when its last hour costs this many times its usual hour
+# and at least spend_spike_min_usd. Nothing is blocked. A factor of 0 or less switches it off.
 # alerts:
 #   spend_spike_factor: 4
-#   spend_spike_min_idr: 50000
+#   spend_spike_min_usd: 3.0
 #   webhook_url: ""
 
-# Estimated saved cost (ADR 0042). The Usage page shows what the same traffic would have cost on these catalog models
-# without RTK, and how much of that was not spent. Any other model can be compared on the page itself.
+# Estimated saved cost (ADR 0042).
 # usage:
-#   compare_models: [claude-sonnet-5-5, deepseek-v4-1-flash, minimax-m3-1-flash]
+#   compare_models: [openai/gpt-4o, anthropic/claude-sonnet-4-5]
 
-# More upstreams (ADR 0040). `kenari:` above is the built-in provider (id kenari). A key names its provider in the panel;
-# a model of one of these is listed in a pool as <id>/<model>. Same settings as `kenari:`.
-# providers:
-#   - id: other
-#     type: kenari
-#     base_url: https://example.invalid
-
-# Models served from this machine instead of kenari (ADR 0033). Free, no key, and in the pool of every preset of
-# their category automatically. Only audio_transcription and audio_speech are supported; the server must speak the OpenAI API.
+# Local models served from this machine (ADR 0033). Free, no key, auto-added to matching presets.
 # local_models:
 #   - id: maleo-small-id
 #     category: audio_transcription
 #     base_url: http://127.0.0.1:8490
-#     model: small-id               # optional: the name the local server knows
-#   - id: pocket-tts-id
+#   - id: supertonic-id
 #     category: audio_speech
 #     base_url: http://127.0.0.1:8491
 
-# Routing is the same for every client and preset. These are the only knobs left.
 routing:
-  rank_refresh_minutes: 5         # rankings are rebuilt on this interval, after a catalog sync, and by Recalculate
-  top_models: 10                  # how many models a preset routes against
-  evict_errors: 3                 # errors that take a model out of one preset
-  evict_window_minutes: 60        # ... counted inside this window
-  evict_cooldown_minutes: 720     # ... and the model is skipped for this long
-  avoid_sunset_days: 3            # a model retiring sooner than this is not offered
-  # Speed and reliability (ADR 0029). A model that is slow or fails too often goes out of the
-  # preset that saw it, for a while, and is measured again when it comes back.
-  first_token_timeout_s: 15       # a streamed chat answer silent this long (+1 s per 10k prompt tokens) moves to the next model; -1 = off
-  slow_first_token_s: 10          # median wait for the first token above this takes a model out
-  fail_percent: 40                # this share of failed requests takes a model out
-  health_min_requests: 6          # requests inside the window before a model is judged
-  health_window_minutes: 60       # how far back a model's slow/unreliable record looks (ADR 0046); separate from evict_window_minutes
-  retries: 0                      # extra tries of a retriable failure on the same model before the next model (0 = none)
-  quarantine_minutes: 30          # first time out; doubles each time it comes back and fails again (up to evict_cooldown_minutes)
-  repin_first_token_s: 15         # a pinned model this slow for 2 of a session's last 3 requests loses the session
+  rank_refresh_minutes: 5
+  top_models: 10
+  evict_errors: 3
+  evict_window_minutes: 60
+  evict_cooldown_minutes: 720
+  avoid_sunset_days: 3
+  first_token_timeout_s: 15
+  slow_first_token_s: 10
+  fail_percent: 40
+  health_min_requests: 6
+  health_window_minutes: 60
+  retries: 0
+  quarantine_minutes: 30
+  repin_first_token_s: 15
 
-# Clients (the apps that call xellter), their kenari keys and presets are not in this file:
-# they live in the database (ADR 0037). Add one in the panel or with `xellter client add`.
+# Clients (the apps that call xellter) and their presets live in SQLite (ADR 0037).
+# Add one in the panel or with `xellter client add`.

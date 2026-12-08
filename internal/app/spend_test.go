@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/axellageraldinc/xellter/internal/app"
-	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/store"
 )
@@ -71,7 +70,7 @@ func TestASpendSpikeIsSentOnceToTheWebhook(t *testing.T) {
 	var m struct {
 		Text   string  `json:"text"`
 		Client string  `json:"client"`
-		Hour   float64 `json:"hour_idr"`
+		Hour   float64 `json:"hour_usd"`
 	}
 	if err := json.Unmarshal([]byte(bodies[0]), &m); err != nil || m.Client != "babu" || m.Hour != 200000 || !strings.Contains(m.Text, "babu") {
 		t.Fatalf("body %s: %v", bodies[0], err)
@@ -92,7 +91,7 @@ func TestASentAlertSurvivesARestart(t *testing.T) {
 
 	// a second app over the same data directory is what a restart is
 	e.a.Close()
-	b, err := app.New(e.path, &catalog.Kenari{BaseURL: e.f.srv.URL, UA: "test", HTTP: e.f.srv.Client()})
+	b, err := app.New(e.path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

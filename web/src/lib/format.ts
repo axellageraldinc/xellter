@@ -1,11 +1,40 @@
 /** The formatting helpers the panel uses everywhere. */
 
-/** idr formats rupiah: whole rupiah for big amounts, no trailing zeros on the small ones. */
-export function idr(n: number | null | undefined): string {
-  if (n == null) return '–'
-  if (n === 0) return '0'
-  if (n >= 100) return Math.round(n).toLocaleString('en-US')
-  const s = (n >= 1 ? n.toFixed(2) : n.toFixed(4)).replace(/0+$/, '')
+let displayCurrency: 'USD' | 'IDR' = 'USD'
+let usdIdrRate = 17500
+
+/** setDisplayCurrency sets the panel's display currency and FX rate (from server config/catalog). */
+export function setDisplayCurrency(cur?: string, fx?: number): void {
+  if (cur === 'IDR' || cur === 'USD') displayCurrency = cur
+  if (fx && fx > 0) usdIdrRate = fx
+}
+
+export function getDisplayCurrency(): 'USD' | 'IDR' {
+  return displayCurrency
+}
+
+/** money formats a canonical USD amount in the active display currency (USD default, or IDR). */
+export function money(usd: number | null | undefined): string {
+  if (usd == null) return '—'
+  if (displayCurrency === 'IDR') {
+    const idrVal = usd * usdIdrRate
+    if (idrVal === 0) return 'Rp0'
+    if (Math.abs(idrVal) >= 1e6) return 'Rp' + (idrVal / 1e6).toFixed(idrVal % 1e6 ? 1 : 0) + 'M'
+    if (Math.abs(idrVal) >= 1e3) return 'Rp' + Math.round(idrVal / 1e3) + 'k'
+    return 'Rp' + compactNum(idrVal)
+  }
+  if (usd === 0) return '$0'
+  const abs = Math.abs(usd)
+  const sign = usd < 0 ? '-' : ''
+  if (abs >= 100) return sign + '$' + Math.round(abs).toLocaleString('en-US')
+  if (abs >= 1) return sign + '$' + abs.toFixed(2)
+  if (abs >= 0.01) return sign + '$' + abs.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+  return sign + '$' + abs.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
+}
+
+function compactNum(n: number): string {
+  if (Math.abs(n) >= 100) return Math.round(n).toLocaleString('en-US')
+  const s = (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4)).replace(/0+$/, '')
   return s.endsWith('.') ? s.slice(0, -1) : s
 }
 
@@ -41,15 +70,6 @@ export function left(t: string | undefined | null): string {
   return s <= 0 ? '' : human(s)
 }
 
-/** rp formats a price the way the owner reads it: Rp100k, Rp1.2M, Rp500. */
-export function rp(n: number | null | undefined): string {
-  if (n == null) return '—'
-  if (n === 0) return 'Rp0'
-  if (n >= 1e6) return 'Rp' + (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M'
-  if (n >= 1e3) return 'Rp' + Math.round(n / 1e3) + 'k'
-  return 'Rp' + idr(n)
-}
-
 /** ctx formats a context window: 1.0M, 512k, 0. */
 export function ctx(n: number): string {
   if (!n) return '—'
@@ -69,11 +89,10 @@ export function secs(ms: number): string {
   return (s < 10 ? s.toFixed(1) : Math.round(s).toString()) + ' s'
 }
 
-/** wib formats a moment (unix milliseconds) in GMT+7. */
-export function wib(ms: number): string {
+/** localTime formats a moment (unix milliseconds) in the browser's local timezone. */
+export function localTime(ms: number): string {
   const p = Object.fromEntries(
     new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Jakarta',
       day: '2-digit',
       month: 'short',
       hour: '2-digit',

@@ -21,8 +21,8 @@ type snapSource struct{ snap *catalog.Snapshot }
 func (s snapSource) Fetch(context.Context) (*catalog.Snapshot, error) { return s.snap, nil }
 
 func chatModel(id string, in float64) *catalog.Model {
-	return &catalog.Model{ID: id, Owner: "test", Endpoint: "chat", Endpoints: []string{"chat"}, Context: 128000,
-		ToolCall: true, InIDR: in, OutIDR: in, CachedIDR: in / 10}
+	return &catalog.Model{ID: id, Owner: "test", Provider: "p", Endpoint: "chat", Endpoints: []string{"chat"}, Context: 128000,
+		ToolCall: true, InUSD: in, OutUSD: in, CachedUSD: in / 10}
 }
 
 // setup builds a router over n models, all in one text preset, with one key.
@@ -30,18 +30,17 @@ func setup(ids ...string) (*Router, *config.Client) {
 	cfg := config.Default()
 	var models []*catalog.Model
 	for i, id := range ids {
-		models = append(models, chatModel(id, float64(1000*(i+1))))
+		models = append(models, chatModel(id, float64(i+1)))
 	}
+	cfg.Providers = []config.Provider{{ID: "p", Type: "openai", BaseURL: "https://api.openai.com", Keys: []config.ProviderKey{{Name: "k", KeyEnv: "K"}}}}
 	cfg.Clients = []config.Client{{
 		Name: "c", Enabled: true, Purpose: "general",
-		Keys:    []config.Upstream{{Name: "k", KeyEnv: "K"}},
 		Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: ids}},
 	}}
 	pool := upstream.NewPool()
 	pool.Reload(cfg, map[string]string{"K": "s"}, nil)
 	snap := &catalog.Snapshot{
 		Models: map[string]*catalog.Model{},
-		Tier:   catalog.FreeTier{Free: catalog.TierLimit{RPM: 1000, Daily: 0}, Topup: catalog.TierLimit{RPM: 1000}, Plan: catalog.TierLimit{RPM: 1000}},
 	}
 	for _, m := range models {
 		snap.Models[m.ID] = m
@@ -348,7 +347,7 @@ func TestRankingsAreKeyedPerClientPreset(t *testing.T) {
 // while a text preset still refuses an image request (ADR 0019).
 func TestSystemOneServesTheChatPath(t *testing.T) {
 	r, cl := setup("a")
-	r.cat.Snapshot().Models["sys"] = &catalog.Model{ID: "sys", Endpoint: "systemone", Endpoints: []string{"systemone"}, InIDR: 1000, OutIDR: 2000}
+	r.cat.Snapshot().Models["sys"] = &catalog.Model{ID: "sys", Provider: "p", Endpoint: "systemone", Endpoints: []string{"systemone"}, InUSD: 1, OutUSD: 2}
 	cl.Presets["systemone"] = config.Preset{Category: "systemone", Optimization: "cheapest", Models: []string{"sys"}}
 	r.SetConfig(r.cfg.Load())
 

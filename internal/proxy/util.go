@@ -33,34 +33,35 @@ func (t *tail) bytes() []byte { return t.buf }
 type usage struct{ in, out, cached int }
 
 // findUsage scans the head and tail of a response (JSON or SSE) for every
-// "usage" object and keeps the largest value of each token counter. This
-// covers OpenAI chat/responses and Anthropic shapes without parsing whole bodies.
+// "usage" or "usageMetadata" object and keeps the largest value of each token
+// counter. Covers OpenAI chat/responses, Anthropic, and Google Gemini.
 func findUsage(chunks ...[]byte) usage {
 	var u usage
-	key := []byte(`"usage"`)
-	for _, c := range chunks {
-		rest := c
-		for {
-			i := bytes.Index(rest, key)
-			if i < 0 {
-				break
-			}
-			rest = rest[i+len(key):]
-			j := bytes.IndexByte(rest, ':')
-			if j < 0 || len(bytes.TrimSpace(rest[:j])) != 0 {
-				continue
-			}
-			dec := json.NewDecoder(bytes.NewReader(rest[j+1:]))
-			var m map[string]any
-			if dec.Decode(&m) != nil {
-				continue
-			}
-			u.in = max(u.in, num(m["prompt_tokens"]), num(m["input_tokens"]))
-			u.out = max(u.out, num(m["completion_tokens"]), num(m["output_tokens"]))
-			u.cached = max(u.cached, num(m["cache_read_input_tokens"]))
-			for _, d := range []string{"prompt_tokens_details", "input_tokens_details"} {
-				if sub, ok := m[d].(map[string]any); ok {
-					u.cached = max(u.cached, num(sub["cached_tokens"]))
+	for _, key := range [][]byte{[]byte(`"usage"`), []byte(`"usageMetadata"`)} {
+		for _, c := range chunks {
+			rest := c
+			for {
+				i := bytes.Index(rest, key)
+				if i < 0 {
+					break
+				}
+				rest = rest[i+len(key):]
+				j := bytes.IndexByte(rest, ':')
+				if j < 0 || len(bytes.TrimSpace(rest[:j])) != 0 {
+					continue
+				}
+				dec := json.NewDecoder(bytes.NewReader(rest[j+1:]))
+				var m map[string]any
+				if dec.Decode(&m) != nil {
+					continue
+				}
+				u.in = max(u.in, num(m["prompt_tokens"]), num(m["input_tokens"]), num(m["promptTokenCount"]))
+				u.out = max(u.out, num(m["completion_tokens"]), num(m["output_tokens"]), num(m["candidatesTokenCount"]))
+				u.cached = max(u.cached, num(m["cache_read_input_tokens"]), num(m["cachedContentTokenCount"]))
+				for _, d := range []string{"prompt_tokens_details", "input_tokens_details"} {
+					if sub, ok := m[d].(map[string]any); ok {
+						u.cached = max(u.cached, num(sub["cached_tokens"]))
+					}
 				}
 			}
 		}

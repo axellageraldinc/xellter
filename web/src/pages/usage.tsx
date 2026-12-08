@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ArrowLeft, Coins, PiggyBank, Search, Share2, Wallet, X, Zap } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { Saving, Usage, UsageCall } from '@/lib/types'
-import { idr, ms, num, secs, wib } from '@/lib/format'
+import { localTime, money, ms, num, secs, setDisplayCurrency } from '@/lib/format'
 import { shareStory } from '@/lib/share-story'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -36,7 +36,9 @@ export function UsagePage() {
     if (client) qs.set('client', client)
     if (preset) qs.set('preset', preset)
     if (compare) qs.set('compare', compare)
-    setData(await api<Usage>('usage/drill?' + qs))
+    const res = await api<Usage>('usage/drill?' + qs)
+    setDisplayCurrency(res.display_currency, res.usd_idr)
+    setData(res)
   }, [client, preset, window, compare])
 
   React.useEffect(() => {
@@ -131,18 +133,19 @@ export function UsagePage() {
         <Stat
           icon={Coins}
           tone="accent"
-          value={'Rp ' + idr(totals.cost_idr)}
+          value={money(totals.cost_usd)}
           label="at list price, free and plan included"
         />
       </StatRow>
-      {data?.kenari?.balance_move && data.kenari.balance_move.samples >= 2 && (
+      {data?.account_strip?.balance_move && data.account_strip.balance_move.samples >= 2 && (
         <p className="mt-2 text-sm text-text-muted">
-          Kenari took <span className="mono text-text">Rp {idr(data.kenari.balance_move.spent_idr)}</span> from the balance
-          {data.kenari.balance_move.covered_s < (window === '30d' ? 30 * 86400 : 86400) - 3600 &&
-            ` in the last ${Math.round(data.kenari.balance_move.covered_s / 3600)} h we have readings for`}
-          , the whole account; the log prices the pay-as-you-go calls of this window at{' '}
-          <span className="mono text-text">Rp {idr(data.kenari.balance_move.payg_catalog_idr)}</span>.
-          {data.kenari.balance_move.topped_up_idr > 0 && ' A top-up in the window hides the spend between its two readings.'}
+          {data.account_strip.account?.provider || 'Provider'} deducted{' '}
+          <span className="mono text-text">{money(data.account_strip.balance_move.spent_usd)}</span> from the balance
+          {data.account_strip.balance_move.covered_s < (window === '30d' ? 30 * 86400 : 86400) - 3600 &&
+            ` in the last ${Math.round(data.account_strip.balance_move.covered_s / 3600)} h we have readings for`}
+          ; the log prices pay-as-you-go calls in this window at{' '}
+          <span className="mono text-text">{money(data.account_strip.balance_move.payg_catalog_usd)}</span>.
+          {data.account_strip.balance_move.topped_up_usd > 0 && ' A top-up in the window hides the spend between its two readings.'}
         </p>
       )}
 
@@ -167,7 +170,7 @@ export function UsagePage() {
                 <TH className="text-right">Cache hit</TH>
                 <TH className="text-right">RTK saved</TH>
                 <TH className="text-right whitespace-nowrap" title="99th percentile of the answered calls' total time">P99 time</TH>
-                <TH className="text-right">Rp at list price</TH>
+                <TH className="text-right">List cost</TH>
                 {colModel && <TH className="text-right whitespace-nowrap">Saved vs {colModel}</TH>}
               </TR>
             </THead>
@@ -202,7 +205,7 @@ export function UsagePage() {
                     </TD>
                     <TD className="tabular text-right text-text-muted">{num(r.rtk_saved)}</TD>
                     <TD className="tabular text-right whitespace-nowrap">{ms(r.p99_latency_ms)}</TD>
-                    <TD className="tabular text-right whitespace-nowrap">Rp {idr(r.cost_idr)}</TD>
+                    <TD className="tabular text-right whitespace-nowrap">{money(r.cost_usd)}</TD>
                     {colModel && <SavedCell s={r.savings?.find((x) => x.model === colModel)} />}
                   </TR>
                 )
@@ -232,7 +235,7 @@ function CallsCard({ calls, level }: { calls: UsageCall[]; level: 'client' | 'pr
     <Card className="mt-4">
       <CardHeader>
         <CardTitle>Recent calls</CardTitle>
-        <span className="text-xs text-text-muted">GMT+7 · newest {calls.length} of at most 100</span>
+        <span className="text-xs text-text-muted">Local time · newest {calls.length} of at most 100</span>
       </CardHeader>
       {calls.length === 0 ? (
         <Empty>No calls in this period.</Empty>
@@ -250,7 +253,7 @@ function CallsCard({ calls, level }: { calls: UsageCall[]; level: 'client' | 'pr
                 <TH className="text-right">Cache hit</TH>
                 <TH className="text-right">RTK saved</TH>
                 <TH className="text-right whitespace-nowrap">Time</TH>
-                <TH className="text-right">Rp at list price</TH>
+                <TH className="text-right">List cost</TH>
               </TR>
             </THead>
             <TBody>
@@ -259,7 +262,7 @@ function CallsCard({ calls, level }: { calls: UsageCall[]; level: 'client' | 'pr
                   {level === 'client' && <TD className="mono">{c.client || '—'}</TD>}
                   {level === 'preset' && <TD className="mono">{c.preset || '—'}</TD>}
                   <TD className="mono">{c.model || '—'}</TD>
-                  <TD className="tabular whitespace-nowrap text-text-muted">{wib(c.ts)}</TD>
+                  <TD className="tabular whitespace-nowrap text-text-muted">{localTime(c.ts)}</TD>
                   <TD>
                     <Badge tone={c.ok ? 'success' : 'danger'}>{c.ok ? 'success' : `error${c.status ? ' ' + c.status : ''}`}</Badge>
                   </TD>
@@ -271,7 +274,7 @@ function CallsCard({ calls, level }: { calls: UsageCall[]; level: 'client' | 'pr
                   </TD>
                   <TD className="tabular text-right text-text-muted">{num(c.rtk_saved)}</TD>
                   <TD className="tabular whitespace-nowrap text-right">{ms(c.latency_ms)}</TD>
-                  <TD className="tabular whitespace-nowrap text-right">Rp {idr(c.cost_idr)}</TD>
+                  <TD className="tabular whitespace-nowrap text-right">{money(c.cost_usd)}</TD>
                 </TR>
               ))}
             </TBody>
@@ -307,7 +310,7 @@ function SearchCard({ s }: { s: NonNullable<Usage['search']> }) {
     <Card className="mt-4">
       <CardHeader>
         <CardTitle>X search</CardTitle>
-        <span className="text-xs text-text-muted">a service of kenari, billed per answer</span>
+        <span className="text-xs text-text-muted">billed per answer</span>
       </CardHeader>
       <div className="grid grid-cols-2 gap-x-6 gap-y-3 px-4 pb-4 text-sm lg:grid-cols-6">
         <Fact label="Calls" value={num(s.calls)} />
@@ -315,10 +318,10 @@ function SearchCard({ s }: { s: NonNullable<Usage['search']> }) {
         <Fact label="Gave up (free)" value={num(s.failed)} tone={s.failed ? 'danger' : undefined} />
         <Fact label="Free retries" value={num(s.retries)} />
         <Fact label="Average answer" value={s.ok ? secs(s.avg_ms) : '—'} />
-        <Fact label="Spent" value={'Rp ' + idr(s.cost_idr)} />
+        <Fact label="Spent" value={money(s.cost_usd)} />
       </div>
       <div className="border-t border-border-subtle px-4 py-2 text-xs text-text-muted">
-        Model: {s.model ? <span className="mono text-text">{s.model}</span> : 'not reported by kenari'}
+        Model: {s.model ? <span className="mono text-text">{s.model}</span> : 'not reported'}
       </div>
     </Card>
   )
@@ -347,12 +350,11 @@ function kindsLabel(kinds?: string[]): string {
   return (kinds ?? []).map((k) => KIND_NAMES[k] ?? k).join(' · ')
 }
 
-/** SavedCell is a saving as rupiah and a percentage. */
 function SavedCell({ s }: { s?: Saving }) {
-  if (!s || s.baseline_idr <= 0) return <TD className="tabular text-right text-text-muted">—</TD>
+  if (!s || s.baseline_usd <= 0) return <TD className="tabular text-right text-text-muted">—</TD>
   return (
-    <TD className={`tabular whitespace-nowrap text-right ${s.saved_idr < 0 ? 'text-danger-text' : 'text-success-text'}`}>
-      Rp {idr(s.saved_idr)} · {s.saved_pct.toFixed(0)}%
+    <TD className={`tabular whitespace-nowrap text-right ${s.saved_usd < 0 ? 'text-danger-text' : 'text-success-text'}`}>
+      {money(s.saved_usd)} · {s.saved_pct.toFixed(0)}%
     </TD>
   )
 }
@@ -444,12 +446,12 @@ function SavingsCard({
                       {known && <span className="text-xs text-text-muted">{kindsLabel(data.compare?.find((m) => m.id === id)?.kinds)}</span>}
                     </span>
                   </TD>
-                  <TD className="tabular text-right">{known && s ? 'Rp ' + idr(s.baseline_idr) : '—'}</TD>
-                  <TD className={`tabular text-right ${s && s.saved_idr < 0 ? 'text-danger-text' : 'text-success-text'}`}>
-                    {known && s ? 'Rp ' + idr(s.saved_idr) : '—'}
+                  <TD className="tabular text-right">{known && s ? money(s.baseline_usd) : '—'}</TD>
+                  <TD className={`tabular text-right ${s && s.saved_usd < 0 ? 'text-danger-text' : 'text-success-text'}`}>
+                    {known && s ? money(s.saved_usd) : '—'}
                   </TD>
-                  <TD className="tabular text-right">{known && s && s.baseline_idr > 0 ? s.saved_pct.toFixed(1) + '%' : '—'}</TD>
-                  <TD className="tabular text-right text-text-muted">{known && s ? 'Rp ' + idr(s.rtk_idr) : '—'}</TD>
+                  <TD className="tabular text-right">{known && s && s.baseline_usd > 0 ? s.saved_pct.toFixed(1) + '%' : '—'}</TD>
+                  <TD className="tabular text-right text-text-muted">{known && s ? money(s.rtk_usd) : '—'}</TD>
                   <TD className="text-right">
                     <button
                       aria-label={`Stop comparing with ${id}`}
@@ -484,30 +486,30 @@ type PickerModel = {
   id: string
   endpoint: string
   free?: boolean
-  in_idr?: number
-  out_idr?: number
-  lines?: { unit: string; idr: number }[]
+  in_usd?: number
+  out_usd?: number
+  lines?: { unit: string; usd: number }[]
 }
 
 const ENDPOINT_NAMES: Record<string, string> = {
   chat: 'Text',
-  systemone: 'Text (System One)',
+  systemone: 'System One',
   images: 'Images',
   videos: 'Video',
   audio_speech: 'Speech',
   audio_transcription: 'Transcription',
   music: 'Music',
   embeddings: 'Embeddings',
+  rerank: 'Rerank',
 }
-const UNIT_NAMES: Record<string, string> = { image: 'image', second: 's', '1k_chars': '1k chars', song: 'song' }
+const UNIT_NAMES: Record<string, string> = { image: 'image', second: 's', '1k_chars': '1k chars', song: 'song', request: 'req' }
 
-/** priceHint is a model's price in one short phrase. */
 function priceHint(m: PickerModel): string {
   if (m.free) return 'free'
-  if (m.in_idr && !m.out_idr) return `Rp ${idr(m.in_idr)} per 1M`
-  if (m.in_idr || m.out_idr) return `Rp ${idr(m.in_idr)} / ${idr(m.out_idr)} per 1M`
-  const l = [...(m.lines ?? [])].sort((a, b) => a.idr - b.idr)[0]
-  return l ? `from Rp ${idr(l.idr)} / ${UNIT_NAMES[l.unit] ?? l.unit}` : ''
+  if (m.in_usd && !m.out_usd) return `${money(m.in_usd)} per 1M`
+  if (m.in_usd || m.out_usd) return `${money(m.in_usd)} / ${money(m.out_usd)} per 1M`
+  const l = [...(m.lines ?? [])].sort((a, b) => a.usd - b.usd)[0]
+  return l ? `from ${money(l.usd)} / ${UNIT_NAMES[l.unit] ?? l.unit}` : ''
 }
 
 /** ModelPicker is a search box with a list under it: type part of a name to filter, arrows and Enter or a tap to pick. */

@@ -19,6 +19,7 @@ import (
 	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/effort"
+	"github.com/axellageraldinc/xellter/internal/provider"
 	"github.com/axellageraldinc/xellter/internal/rank"
 	"github.com/axellageraldinc/xellter/internal/store"
 	"github.com/axellageraldinc/xellter/internal/upstream"
@@ -247,12 +248,13 @@ func (r *Router) PlanEffort(cl *config.Client, requested, session, path string, 
 	// upstream as a model call, and its failure would be counted against every
 	// model of the preset (ADR 0020).
 	want := modalityOfPath(path)
+	proto := provider.ProtocolOfPath(path)
 	if want == "" {
 		return nil, &Error{404, "not_found", fmt.Sprintf("%s is not an endpoint xellter serves", path), 0}
 	}
 	sh, isPreset := cl.Presets[requested]
 	if !isPreset {
-		return r.pinModel(cl, requested, session, want, now)
+		return r.pinModel(cl, requested, session, want, proto, now)
 	}
 	if !servesCategory(want, sh.Category) {
 		return nil, &Error{400, "bad_request", fmt.Sprintf("%s is a %s preset; this endpoint serves %s", requested, sh.Category, want), 0}
@@ -280,9 +282,16 @@ func (r *Router) PlanEffort(cl *config.Client, requested, session, path string, 
 		if m == nil {
 			continue
 		}
+		if proto != "" && !provider.SupportsProtocol(m, proto) {
+			reasons["protocol "+string(proto)+" unsupported"]++
+			continue
+		}
 		for _, k := range r.keysFor(cl, m, snap, now, reasons) {
 			p.Attempts = append(p.Attempts, Attempt{Model: m, Key: k})
 		}
+	}
+	if len(p.Attempts) > 0 {
+		p.Model = p.Attempts[0].Model.ID
 	}
 	if len(p.Attempts) == 0 {
 		return nil, noCapacity(r, cl, snap, now, reasons)
@@ -321,7 +330,7 @@ func (r *Router) serveContext(order []string, snap *catalog.Snapshot, bodyTokens
 
 // pinModel handles a request that names a real model instead of a preset.
 // category is what the endpoint serves.
-func (r *Router) pinModel(cl *config.Client, id, session, category string, now time.Time) (*Plan, *Error) {
+func (r *Router) pinModel(cl *config.Client, id, session, category string, proto provider.Protocol, now time.Time) (*Plan, *Error) {
 	snap := r.cat.Snapshot()
 	m := snap.Models[id]
 	if m == nil {
@@ -341,6 +350,9 @@ func (r *Router) pinModel(cl *config.Client, id, session, category string, now t
 	// A named model serves the endpoints of its own kind, and no other path.
 	if category != m.Endpoint {
 		return nil, &Error{400, "bad_request", fmt.Sprintf("%s is a %s model; this endpoint serves %s", id, m.Endpoint, category), 0}
+	}
+	if proto != "" && !provider.SupportsProtocol(m, proto) {
+		return nil, &Error{400, "bad_request", fmt.Sprintf("%s does not support %s", id, proto), 0}
 	}
 	p := &Plan{Requested: id, Modality: m.Endpoint, Session: session, Model: id}
 	reasons := map[string]int{}
@@ -725,25 +737,7 @@ func noCapacity(r *Router, cl *config.Client, snap *catalog.Snapshot, now time.T
 // OpenAI-shaped endpoint, they are only listed separately. So the path alone cannot tell the two categories
 // apart, and Plan accepts either on those paths.
 func modalityOfPath(p string) string {
-	switch {
-	case strings.HasPrefix(p, "/v1/chat/completions"), strings.HasPrefix(p, "/v1/responses"), strings.HasPrefix(p, "/v1/messages"):
-		return "chat"
-	case strings.HasPrefix(p, "/v1/systemone"):
-		return "systemone"
-	case strings.HasPrefix(p, "/v1/images/"):
-		return "images"
-	case strings.HasPrefix(p, "/v1/audio/speech"):
-		return "audio_speech"
-	case strings.HasPrefix(p, "/v1/audio/transcriptions"):
-		return "audio_transcription"
-	case strings.HasPrefix(p, "/v1/videos"):
-		return "videos"
-	case strings.HasPrefix(p, "/v1/music"):
-		return "music"
-	case strings.HasPrefix(p, "/v1/embeddings"):
-		return "embeddings"
-	}
-	return ""
+	return provider.ModalityOfPath(p)
 }
 
 // speedWindow is how far back the measured speed looks when it breaks a tie in the ranking (ADR 0032).

@@ -11,6 +11,7 @@ export type Category =
   | 'music'
   | 'systemone'
   | 'embeddings'
+  | 'rerank'
 
 export type Option = { value: string; label: string }
 
@@ -32,16 +33,23 @@ export type KeyRow = {
   state: string
   capability: string
   provider: string
+  clients?: string[]
 }
 
-/** ProviderOption is one upstream; the panel offers a provider choice only when there are two or more. */
-export type ProviderOption = { id: string; type: string; base_url: string; models: number; keys: number }
+export type ProviderOption = {
+  id: string
+  type: string
+  base_url: string
+  models: number
+  keys: number
+  key_rows?: KeyRow[]
+}
 
 export type Candidate = {
   model: string
   score: number
-  cost_idr: number
-  list_cost_idr: number
+  cost_usd: number
+  list_cost_usd: number
   billing: string
   bench: number
   bench_source: string
@@ -73,25 +81,16 @@ export type PresetView = {
   models: string[]
   auto_models: string[]
   free_models: string[]
-  /** Free or discounted models xellter would add, that the owner unticked. */
   excluded_models: string[]
-  /** Everything the owner unticked, including models that are not free right now. */
   excluded: string[]
-  /** Free and discounted models join the pool on their own. */
   auto_add: boolean
-  /** A session keeps one model for its whole life. */
   sticky: boolean
-  /** The most this preset may spend in a day, in rupiah. 0 is no limit. */
-  daily_cap_idr: number
-  /** What it has spent since midnight, in rupiah. */
-  spent_today_idr: number
+  daily_cap_usd: number
+  spent_today_usd: number
   ranking: Ranking | null
   evictions: Record<string, string>
-  /** The models that are out of this preset, and why. */
   out_of_service: OutOfService[]
-  /** How each model did in this preset over the last 24 hours. */
   stats: Record<string, ModelStat>
-  /** Who was taken out of this preset, newest first. */
   history: ModelEvent[]
 }
 
@@ -100,18 +99,15 @@ export type ModelStat = {
   requests: number
   failed: number
   fail_pct: number
-  /** Median wait for the first token of the streamed answers, in ms; 0 = no data. */
   ttft_p50_ms: number
   ttft_p90_ms: number
 }
 
 export type ModelEvent = {
-  /** Unix milliseconds. */
   ts: number
   model: string
   kind: string
   reason: string
-  /** Unix milliseconds. */
   until: number
   strikes: number
 }
@@ -119,11 +115,9 @@ export type ModelEvent = {
 export type OutOfService = {
   model: string
   reason: string
-  /** errors | slow | unreliable */
   kind: string
   since: string
   until: string
-  /** How many times in a row it came back and was put out again. */
   strikes: number
 }
 
@@ -158,9 +152,9 @@ export type ClientRow = {
 export type Alert = { level: 'info' | 'warn' | 'bad'; text: string; client?: string }
 
 export type PlanWindow = {
-  budget_rp: number
-  used_rp: number
-  remaining_rp: number
+  budget_usd: number
+  used_usd: number
+  remaining_usd: number
   used_frac: number
   resets_at: string
 }
@@ -172,11 +166,10 @@ export type Account = {
   plan?: string
   plan_source?: string
   quota_key?: string
-  /** The plan windows, keyed by their name: `week`, `month`. */
   windows?: Record<string, PlanWindow>
   estimated_spend?: number[]
   plan_budget?: number[]
-  balance_idr?: number
+  balance_usd?: number
 }
 
 export type Overview = {
@@ -185,6 +178,9 @@ export type Overview = {
   alerts: Alert[]
   accounts: Account[]
   providers: ProviderOption[]
+  provider_types?: string[]
+  display_currency?: 'USD' | 'IDR'
+  usd_idr?: number
   account_keys: { provider: string; configured: boolean; env: string }[]
   catalog?: { models: number; degraded: boolean }
   clients: ClientRow[]
@@ -210,7 +206,6 @@ export type ClientDetail = {
   }
 }
 
-/** CatalogMix is the client's own average chat request, from its last 7 days. */
 export type CatalogMix = { known: boolean; requests: number; avg_in_tok?: number; avg_out_tok?: number; cached_share?: number }
 
 export type CatalogRow = {
@@ -223,20 +218,20 @@ export type CatalogRow = {
   free: boolean
   billing: string
   callable: boolean
-  in_idr: number
-  out_idr: number
-  cache_read_idr: number
-  cache_write_idr: number
+  in_usd: number
+  out_usd: number
+  cache_read_usd: number
+  cache_write_usd: number
   has_cache_write: boolean
-  lines?: { unit: string; variant: string; idr: number }[]
-  ref_cost_idr: number
+  lines?: { unit: string; variant: string; usd: number }[]
+  ref_cost_usd: number
   ref_cost_known: boolean
   promo_off: number
   promo_ends?: string
   sunset_at?: string
   subscriber_only: boolean
   provider: string
-  mix_cost_idr: number
+  mix_cost_usd: number
   mix_cost_known: boolean
   reasoning: boolean
   effort_levels?: string[]
@@ -244,16 +239,15 @@ export type CatalogRow = {
   effort_refused?: string[]
 }
 
-/** What a spend would have cost on one popular model without RTK, and how much of it was not spent. */
 export type Saving = {
   model: string
-  baseline_idr: number
-  saved_idr: number
+  baseline_usd: number
+  saved_usd: number
   saved_pct: number
-  rtk_idr: number
+  rtk_usd: number
 }
 
-export type CompareModel = { id: string; found: boolean; in_idr: number; out_idr: number; cached_idr: number; kinds: string[] }
+export type CompareModel = { id: string; found: boolean; in_usd: number; out_usd: number; cached_usd: number; kinds: string[] }
 
 export type UsageRow = {
   savings?: Saving[]
@@ -267,11 +261,9 @@ export type UsageRow = {
   out_tok: number
   cached_tok: number
   rtk_saved: number
-  cost_idr: number
-  /** 99th percentile of the answered calls' total time, ms; 0 = none answered. */
+  cost_usd: number
   p99_latency_ms?: number
   billing?: string
-  /** The client is no longer in the configuration; this is its old traffic. */
   removed?: boolean
 }
 
@@ -279,7 +271,7 @@ export type UsageSeriesPoint = {
   bucket: string
   requests: number
   errors: number
-  cost_idr: number
+  cost_usd: number
   rtk_saved: number
 }
 
@@ -294,13 +286,14 @@ export type UsageCall = {
   out_tok: number
   cached_tok: number
   rtk_saved: number
-  cost_idr: number
-  /** The call's own total time, ms. */
+  cost_usd: number
   latency_ms?: number
 }
 
 export type Usage = {
   level: 'client' | 'preset' | 'model'
+  display_currency?: 'USD' | 'IDR'
+  usd_idr?: number
   rows: UsageRow[]
   calls: UsageCall[]
   totals: {
@@ -309,7 +302,7 @@ export type Usage = {
     in_tok?: number
     out_tok?: number
     rtk_saved?: number
-    cost_idr?: number
+    cost_usd?: number
     savings?: Saving[]
   }
   compare?: CompareModel[]
@@ -319,16 +312,16 @@ export type Usage = {
     ok: number
     failed: number
     retries: number
-    cost_idr: number
+    cost_usd: number
     avg_ms: number
     model: string
     last_ts: number
   }
-  kenari?: {
+  account_strip?: {
     configured: boolean
-    account?: { plan?: string; plan_source?: string; balance_idr?: number }
-    windows?: { label: string; used_idr: number; budget_idr: number; resets_at: string }[]
-    balance_move?: { spent_idr: number; topped_up_idr: number; samples: number; covered_s: number; payg_catalog_idr: number }
+    account?: { provider?: string; plan?: string; plan_source?: string; balance_usd?: number }
+    windows?: { label: string; used_usd: number; budget_usd: number; resets_at: string }[]
+    balance_move?: { spent_usd: number; topped_up_usd: number; samples: number; covered_s: number; payg_catalog_usd: number }
   }
 }
 
@@ -346,7 +339,7 @@ export type SessionInfo = {
     in_tok: number
     out_tok: number
     cached_tok: number
-    cost_idr: number
+    cost_usd: number
     models?: string[]
   }
   pins: Record<string, { model: string; live_for_s: number }>

@@ -15,7 +15,7 @@ func TestAnnotatedYAMLHasCommentsAndNoClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	for _, want := range []string{"# Routing is the same", "# Seconds to wait for kenari"} {
+	for _, want := range []string{"# Routing is the same", "# Notices about spending"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}

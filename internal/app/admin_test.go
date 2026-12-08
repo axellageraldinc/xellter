@@ -162,7 +162,7 @@ func TestAdminConfigClientsAndRollback(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.HasPrefix(created.Key, "xl-") {
 		t.Fatalf("create client: %d %s", resp.StatusCode, b)
 	}
-	if r, b := ae.do(t, ck, "POST", "/api/keys", map[string]any{"client": "polifin", "action": "add", "name": "main", "key": "kn-polifin"}); r.StatusCode != 200 {
+	if r, b := ae.do(t, ck, "POST", "/api/keys", map[string]any{"provider": "kenari", "client": "polifin", "action": "add", "name": "polifin", "key": "kn-polifin"}); r.StatusCode != 200 {
 		t.Fatalf("add key: %d %s", r.StatusCode, b)
 	}
 	ae.a.ProbeKeys(context.Background())
@@ -203,8 +203,8 @@ func TestAdminConfigClientsAndRollback(t *testing.T) {
 	if strings.Contains(string(data), created.Key) || strings.Contains(string(data), "kn-polifin") {
 		t.Fatal("plain client key or kenari key must never be written to the config")
 	}
-	if ae.a.Secrets()["KENARI_KEY_POLIFIN_MAIN"] != "kn-polifin" {
-		t.Fatal("kenari key not stored in the secrets file")
+	if ae.a.Secrets()["KENARI_KEY_POLIFIN"] != "kn-polifin" {
+		t.Fatal("provider key not stored in the secrets file")
 	}
 
 	// rotate: old key dies
@@ -305,15 +305,15 @@ func TestAdminKeysAndOverview(t *testing.T) {
 		t.Fatalf("add: %d %s", r.StatusCode, b)
 	}
 	found := false
-	for _, k := range ae.a.Cfg().Clients[0].Keys {
+	for _, k := range ae.a.Cfg().Providers[0].Keys {
 		if k.Name == "spare-key" {
 			found = true
-			if k.KeyEnv != "KENARI_KEY_BABU_SPARE_KEY" {
+			if k.KeyEnv != "KENARI_KEY_SPARE_KEY" {
 				t.Fatalf("defaults wrong: %+v", k)
 			}
 		}
 	}
-	if !found || ae.a.Secrets()["KENARI_KEY_BABU_SPARE_KEY"] != "kn-new-secret" {
+	if !found || ae.a.Secrets()["KENARI_KEY_SPARE_KEY"] != "kn-new-secret" {
 		t.Fatal("key not stored")
 	}
 	if cfg, _ := os.ReadFile(ae.a.Path); strings.Contains(string(cfg), "kn-new-secret") {
@@ -353,16 +353,17 @@ func TestAdminKeysAndOverview(t *testing.T) {
 	if r, b := ae.do(t, ck, "POST", "/api/keys", map[string]string{"client": "babu", "action": "remove", "name": "spare-key"}); r.StatusCode != 200 {
 		t.Fatalf("remove: %d %s", r.StatusCode, b)
 	}
-	if _, ok := ae.a.Secrets()["KENARI_KEY_BABU_SPARE_KEY"]; ok {
+	if _, ok := ae.a.Secrets()["KENARI_KEY_SPARE_KEY"]; ok {
 		t.Fatal("removed key must also leave the secrets file")
 	}
 	if r, _ := ae.do(t, ck, "POST", "/api/clients", map[string]string{"action": "delete", "name": "locked"}); r.StatusCode != 200 {
 		t.Fatalf("client delete: %d", r.StatusCode)
 	}
-	if _, ok := ae.a.Secrets()["KEY_LOCKED"]; ok {
-		t.Fatal("deleting a client must remove its kenari keys from the secrets file")
+	// Keys live under providers now, so deleting a client does not delete provider secrets.
+	if _, ok := ae.a.Secrets()["KEY_LOCKED"]; !ok {
+		t.Fatal("provider key secret should remain when a client is deleted")
 	}
-	if r, b := ae.do(t, ck, "POST", "/api/account-key", map[string]string{"key": "kn-account"}); r.StatusCode != 200 || ae.a.Secrets()["KENARI_ACCOUNT_KEY"] != "kn-account" {
+	if r, b := ae.do(t, ck, "POST", "/api/account-key", map[string]string{"provider": "kenari", "key": "kn-account"}); r.StatusCode != 200 || ae.a.Secrets()["KENARI_ACCOUNT_KEY"] != "kn-account" {
 		t.Fatalf("account key: %d %s", r.StatusCode, b)
 	}
 }

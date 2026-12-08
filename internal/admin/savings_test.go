@@ -8,7 +8,7 @@ import (
 )
 
 func TestSpendOfCountsRTKCachedAndPercent(t *testing.T) {
-	m := []savingModel{{ID: "big", Found: true, InIDR: 40000, OutIDR: 200000, Cached: 15000}, {ID: "gone"}}
+	m := []savingModel{{ID: "big", Found: true, InUSD: 40000, OutUSD: 200000, Cached: 15000}, {ID: "gone"}}
 	// 1000 in (200 cached), 100 out, RTK removed 400 chars = 100 tokens, actual cost Rp 5.
 	got := spendOf(m, 1000, 100, 200, 400, 5, nil)
 	wantRTK := 100 * 40000.0 / 1e6
@@ -40,7 +40,7 @@ func TestCompareList(t *testing.T) {
 
 func TestMediaIsComparedOnItsOwnKind(t *testing.T) {
 	img := savingModel{ID: "img", Found: true, unit: map[string]float64{"image": 1000}}
-	txt := savingModel{ID: "txt", Found: true, InIDR: 1000, OutIDR: 1000, Cached: 1000}
+	txt := savingModel{ID: "txt", Found: true, InUSD: 1000, OutUSD: 1000, Cached: 1000}
 	// 10 images charged Rp 4 in all, plus a chat of 1000 in / 0 out charged Rp 1; the row cost is 5.
 	media := []store.UnitSpend{{Unit: "image", Units: 10, Cost: 4}, {Unit: "service", Units: 3, Cost: 0.5}}
 	got := spendOf([]savingModel{img, txt}, 1000, 0, 0, 0, 5.5, media)
@@ -54,7 +54,7 @@ func TestMediaIsComparedOnItsOwnKind(t *testing.T) {
 }
 
 func TestSystemOneIsNotPricedAsText(t *testing.T) {
-	txt := savingModel{ID: "txt", Found: true, InIDR: 1000, OutIDR: 1000, Cached: 1000}
+	txt := savingModel{ID: "txt", Found: true, InUSD: 1000, OutUSD: 1000, Cached: 1000}
 	// 3000 tokens in all, 2000 of them System One's; the row cost 10, of which System One 8
 	media := []store.UnitSpend{{Unit: "systemone", Cost: 8, InTok: 2000}}
 	got := spendOf([]savingModel{txt}, 3000, 0, 0, 0, 10, media)
@@ -62,7 +62,7 @@ func TestSystemOneIsNotPricedAsText(t *testing.T) {
 		t.Fatalf("only the 1000 text tokens and their Rp 2 count: %+v", got[0])
 	}
 	// a System One model prices the System One tokens only, against System One's own cost
-	sys := savingModel{ID: "sys", Found: true, service: true, InIDR: 500, OutIDR: 500, Cached: 500}
+	sys := savingModel{ID: "sys", Found: true, service: true, InUSD: 500, OutUSD: 500, Cached: 500}
 	got = spendOf([]savingModel{sys}, 3000, 0, 0, 0, 10, media)
 	if math.Abs(got[0].Baseline-1) > 1e-9 || math.Abs(got[0].covered-8) > 1e-9 {
 		t.Fatalf("2000 tokens x Rp 500 per 1M = Rp 1 against the Rp 8 charged: %+v", got[0])

@@ -14,7 +14,7 @@ import (
 var now = time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
 
 func chat(id string, in, out float64) *catalog.Model {
-	return &catalog.Model{ID: id, Endpoint: "chat", Context: 128000, ToolCall: true, InIDR: in, OutIDR: out, CachedIDR: in / 10}
+	return &catalog.Model{ID: id, Provider: "p", Endpoint: "chat", Context: 128000, ToolCall: true, InUSD: in, OutUSD: out, CachedUSD: in / 10}
 }
 
 func freeChat(id string) *catalog.Model {
@@ -34,18 +34,24 @@ type fx struct {
 // fixture builds one client whose text preset holds the given models, Balanced by default.
 func fixture(models ...*catalog.Model) *fx {
 	cfg := config.Default()
+	cfg.Providers = []config.Provider{{ID: "p", Type: "kenari", BaseURL: "https://kenari.id", Keys: []config.ProviderKey{{Name: "k", KeyEnv: "K"}}}}
 	cfg.Clients = []config.Client{{
 		Name: "c", Enabled: true, Purpose: "general",
-		Keys:    []config.Upstream{{Name: "k", KeyEnv: "K"}},
 		Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "balanced", Models: []string{}}},
 	}}
 	pool := upstream.NewPool()
 	pool.Reload(cfg, map[string]string{"K": "s"}, nil)
 	snap := &catalog.Snapshot{
 		Models: map[string]*catalog.Model{},
-		Tier:   catalog.FreeTier{Free: catalog.TierLimit{RPM: 5, Daily: 50}, Topup: catalog.TierLimit{RPM: 10, Daily: 1000}, Plan: catalog.TierLimit{RPM: 25}},
+		Plans:  map[string][]catalog.Plan{},
+		Tiers: map[string]catalog.FreeTier{
+			"p": {Free: catalog.TierLimit{RPM: 5, Daily: 50}, Topup: catalog.TierLimit{RPM: 10, Daily: 1000}, Plan: catalog.TierLimit{RPM: 25}},
+		},
 	}
 	for _, m := range models {
+		if m.Provider == "" && !m.IsLocal() {
+			m.Provider = "p"
+		}
 		snap.Models[m.ID] = m
 	}
 	f := &fx{snap: snap, cfg: cfg, pool: pool, cl: &cfg.Clients[0]}
@@ -98,11 +104,11 @@ func (f *fx) benchIn(id, arena string, v float64) {
 
 // plan gives the account the "Indie" plan, whose scope covers the given models.
 func (f *fx) plan(scope ...string) {
-	f.snap.Plans = []catalog.Plan{{Name: "Indie", BudgetWeek: 1e6, BudgetMon: 1e6, Scope: scope, FreeCache: scope}}
+	f.snap.Plans["p"] = []catalog.Plan{{Name: "Indie", BudgetWeekUSD: 1e6, BudgetMonUSD: 1e6, Scope: scope, FreeCache: scope}}
 	f.pool.Reload(f.cfg, map[string]string{"K": "s"}, nil)
 	for _, k := range f.pool.Keys() {
 		k.Account().SetInfo(&upstream.PlanInfo{Name: "Indie", Windows: map[string]upstream.Window{
-			"week": {BudgetRP: 1e6, ResetsAt: now.Add(7 * 24 * time.Hour)},
+			"week": {BudgetUSD: 1e6, ResetsAt: now.Add(7 * 24 * time.Hour)},
 		}, Fetched: now}, k.Name)
 	}
 }
@@ -146,7 +152,7 @@ func rejected(r *Ranking, id string) string {
 // The worked example of the plan: Claude Opus 5 at In 100k, Out 500k, CR 40k is Rp532 per reference request.
 func TestRefCostUsesTheReferenceRequestOfEachCategory(t *testing.T) {
 	m := chat("opus", 100_000, 500_000)
-	m.CachedIDR = 40_000
+	m.CachedUSD = 40_000
 	if got, ok := RefCost(m, "chat", now); !ok || got != 532 {
 		t.Fatalf("chat reference cost: %v %v", got, ok)
 	}
@@ -162,11 +168,11 @@ func TestRefCostUsesTheReferenceRequestOfEachCategory(t *testing.T) {
 	}
 	// media is priced per unit: one image, five seconds of 720p, 1000 characters, 60 seconds, one song
 	media := map[string]*catalog.Model{
-		"images":              {ID: "i", Endpoint: "images", Lines: []catalog.Line{{Unit: "image", IDR: 300}}},
-		"videos":              {ID: "v", Endpoint: "videos", Lines: []catalog.Line{{Unit: "second", Variant: "720p", IDR: 100}, {Unit: "second", Variant: "1080p", IDR: 400}}},
-		"audio_speech":        {ID: "s", Endpoint: "audio_speech", Lines: []catalog.Line{{Unit: "1k_chars", IDR: 20}}},
-		"audio_transcription": {ID: "t", Endpoint: "audio_transcription", Lines: []catalog.Line{{Unit: "second", IDR: 0.5}}},
-		"music":               {ID: "m", Endpoint: "music", Lines: []catalog.Line{{Unit: "song", IDR: 900}}},
+		"images":              {ID: "i", Provider: "p", Endpoint: "images", Lines: []catalog.Line{{Unit: "image", USD: 300}}},
+		"videos":              {ID: "v", Provider: "p", Endpoint: "videos", Lines: []catalog.Line{{Unit: "second", Variant: "720p", USD: 100}, {Unit: "second", Variant: "1080p", USD: 400}}},
+		"audio_speech":        {ID: "s", Provider: "p", Endpoint: "audio_speech", Lines: []catalog.Line{{Unit: "1k_chars", USD: 20}}},
+		"audio_transcription": {ID: "t", Provider: "p", Endpoint: "audio_transcription", Lines: []catalog.Line{{Unit: "second", USD: 0.5}}},
+		"music":               {ID: "m", Provider: "p", Endpoint: "music", Lines: []catalog.Line{{Unit: "song", USD: 900}}},
 	}
 	want := map[string]float64{"images": 300, "videos": 500, "audio_speech": 20, "audio_transcription": 30, "music": 900}
 	for category, model := range media {
@@ -175,7 +181,7 @@ func TestRefCostUsesTheReferenceRequestOfEachCategory(t *testing.T) {
 		}
 	}
 	// an embedding is token-billed on its input only: 4000 tokens of the input price
-	emb := &catalog.Model{ID: "e", Endpoint: "embeddings", InIDR: 1000}
+	emb := &catalog.Model{ID: "e", Provider: "p", Endpoint: "embeddings", InUSD: 1000}
 	if got, ok := RefCost(emb, "embeddings", now); !ok || got != 4 {
 		t.Errorf("embeddings: got %v %v, want 4", got, ok)
 	}
@@ -231,7 +237,7 @@ func TestCheapestIsPriceOnly(t *testing.T) {
 		t.Fatalf("billing classes: %+v", r.Candidates)
 	}
 	// the cost of a candidate is the reference request, and its score is the cost score
-	if c := r.Candidates[2]; c.CostIDR <= 0 || c.Score <= 0 {
+	if c := r.Candidates[2]; c.CostUSD <= 0 || c.Score <= 0 {
 		t.Fatalf("cost and score: %+v", c)
 	}
 }
@@ -288,11 +294,11 @@ func TestBalancedWeighsCostAndQuality(t *testing.T) {
 		got[c.Model] = c
 	}
 	// the reported score is exactly 0.5*costScore + 0.5*bench, measured against the cheapest model in the pool
-	cheapest := got["cheap"].CostIDR
+	cheapest := got["cheap"].CostUSD
 	for _, c := range got {
-		want := round(0.5*costScore(c.CostIDR, true, cheapest) + 0.5*c.Bench)
+		want := round(0.5*costScore(c.CostUSD, true, cheapest) + 0.5*c.Bench)
 		if c.Score < want-0.001 || c.Score > want+0.001 {
-			t.Fatalf("%s: score %v is not half cost (%v) and half quality (%v)", c.Model, c.Score, costScore(c.CostIDR, true, cheapest), c.Bench)
+			t.Fatalf("%s: score %v is not half cost (%v) and half quality (%v)", c.Model, c.Score, costScore(c.CostUSD, true, cheapest), c.Bench)
 		}
 	}
 	if order(r)[0] != "good" {
@@ -418,7 +424,7 @@ func TestPoolMembershipAndRejections(t *testing.T) {
 	dying.SunsetAt = &t1
 	sub := chat("sub", 100, 300)
 	sub.Subscriber = true
-	image := &catalog.Model{ID: "img", Endpoint: "images", Lines: []catalog.Line{{Unit: "image", IDR: 300}}}
+	image := &catalog.Model{ID: "img", Provider: "p", Endpoint: "images", Lines: []catalog.Line{{Unit: "image", USD: 300}}}
 	f := fixture(chat("fine", 200, 600), dying, sub, image)
 	f.preset("fine", "dying", "sub", "img", "ghost")
 	r := f.rank(nil)
@@ -502,7 +508,6 @@ func TestAllRanksEveryPresetOfEveryEnabledClient(t *testing.T) {
 	})
 	f.cfg.Clients = append(f.cfg.Clients, config.Client{
 		Name: "img", Enabled: true, Purpose: "general",
-		Keys:    []config.Upstream{{Name: "k2", KeyEnv: "K2"}},
 		Presets: map[string]config.Preset{"image": {Category: "images", Optimization: "cheapest", Models: []string{"a"}}},
 	})
 	f.pool.Reload(f.cfg, map[string]string{"K": "s", "K2": "s"}, nil)
@@ -557,13 +562,13 @@ func TestPromoIsAppliedToTheCostButNotToQuality(t *testing.T) {
 	for _, c := range r.Candidates {
 		got[c.Model] = c
 	}
-	if got["promo"].CostIDR >= got["rival"].CostIDR {
+	if got["promo"].CostUSD >= got["rival"].CostUSD {
 		t.Fatalf("the promo model must be cheaper: %+v", got)
 	}
 	if got["promo"].Bench != got["rival"].Bench {
 		t.Fatalf("a discount must not change the benchmark: %+v", got)
 	}
-	if got["promo"].ListCostIDR >= got["promo"].CostIDR*10 {
+	if got["promo"].ListCostUSD >= got["promo"].CostUSD*10 {
 		t.Fatalf("the list price should be the undiscounted one: %+v", got["promo"])
 	}
 }
@@ -581,7 +586,7 @@ func TestUnpricedModelStillCompetes(t *testing.T) {
 		if c.Model != "noprice" {
 			continue
 		}
-		if c.CostIDR != 0 {
+		if c.CostUSD != 0 {
 			t.Fatalf("an unknown price must not be reported as a number: %+v", c)
 		}
 		if c.Score != 0.4 {
@@ -620,8 +625,8 @@ func TestMediaCategoriesUseTheirOwnArena(t *testing.T) {
 		f := fixture()
 		f.cl.Purpose = "coding" // irrelevant for these categories
 		weak, strong := "weak-one", "strong-one"
-		f.snap.Models[weak] = &catalog.Model{ID: weak, Endpoint: c.category, Lines: []catalog.Line{{Unit: unitFor(c.category), IDR: 100}}}
-		f.snap.Models[strong] = &catalog.Model{ID: strong, Endpoint: c.category, Lines: []catalog.Line{{Unit: unitFor(c.category), IDR: 100}}}
+		f.snap.Models[weak] = &catalog.Model{ID: weak, Provider: "p", Endpoint: c.category, Lines: []catalog.Line{{Unit: unitFor(c.category), USD: 100}}}
+		f.snap.Models[strong] = &catalog.Model{ID: strong, Provider: "p", Endpoint: c.category, Lines: []catalog.Line{{Unit: unitFor(c.category), USD: 100}}}
 		f.cl.Presets = map[string]config.Preset{c.preset: {Category: c.category, Optimization: "best_quality", Models: []string{weak, strong}}}
 		f.benchIn(weak, c.arena, 0.2)
 		f.benchIn(strong, c.arena, 0.9)
@@ -649,8 +654,8 @@ func TestCategoriesWithoutABenchmarkAreUnranked(t *testing.T) {
 		{"systemone", "systemone", "token_1m"},
 	} {
 		f := fixture()
-		f.snap.Models["m1"] = &catalog.Model{ID: "m1", Endpoint: c.category, InIDR: 1000, OutIDR: 2000,
-			Lines: []catalog.Line{{Unit: c.unit, IDR: 100}}}
+		f.snap.Models["m1"] = &catalog.Model{ID: "m1", Provider: "p", Endpoint: c.category, InUSD: 1000, OutUSD: 2000,
+			Lines: []catalog.Line{{Unit: c.unit, USD: 100}}}
 		f.cl.Presets = map[string]config.Preset{c.preset: {Category: c.category, Optimization: "best_quality", Models: []string{"m1"}}}
 		in := Inputs{Cfg: f.cfg, Snap: f.snap, Pool: f.pool, Bench: f.benchScores, Now: now}
 		r := One(in, f.cl, c.preset, f.cl.Presets[c.preset])
@@ -976,7 +981,7 @@ func indexOf(list []string, s string) int {
 // An average request is priced with the client's own token averages, with cache reads at the cache price, and a
 // client with too little traffic gets no price rather than a guess.
 func TestMixCostUsesTheClientsOwnTraffic(t *testing.T) {
-	m := &catalog.Model{ID: "m", InIDR: 1000, OutIDR: 4000, CachedIDR: 100}
+	m := &catalog.Model{ID: "m", Provider: "p", InUSD: 1000, OutUSD: 4000, CachedUSD: 100}
 	now := time.Now()
 	// 100 requests, each 2,000 in (1,500 of them cache reads) and 500 out.
 	mix := Mix{Requests: 100, InTok: 200000, CachedTok: 150000, OutTok: 50000}

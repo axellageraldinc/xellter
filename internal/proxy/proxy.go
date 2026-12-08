@@ -24,6 +24,7 @@ import (
 	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/effort"
+	"github.com/axellageraldinc/xellter/internal/provider"
 	"github.com/axellageraldinc/xellter/internal/route"
 	"github.com/axellageraldinc/xellter/internal/rtk"
 	"github.com/axellageraldinc/xellter/internal/store"
@@ -139,7 +140,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		dropped, lost := s.st.LogLoss()
 		fmt.Fprintf(w, `{"ok":true,"models":%d,"catalog_age_s":%d,"degraded":%t,"log_dropped":%d,"log_lost":%d}`, len(snap.Models), int(time.Since(snap.Fetched).Seconds()), snap.Degraded, dropped, lost)
-	case strings.HasPrefix(r.URL.Path, "/v1/"):
+	case strings.HasPrefix(r.URL.Path, "/v1/"), strings.HasPrefix(r.URL.Path, "/v1beta/"):
 		s.api(w, r)
 	default:
 		writeErr(w, r.URL.Path, 404, "not_found", "unknown path", 0)
@@ -160,18 +161,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && (p == "/v1/models" || strings.HasPrefix(p, "/v1/models/")):
 		s.listModels(w, r, cl, p)
-	case r.Method == http.MethodGet && p == "/v1/usage":
-		s.usage(w, r, cl)
-	case r.Method == http.MethodGet && p == "/v1/usage/keys":
-		s.usageKeys(w, r, cl)
-	case r.Method == http.MethodGet && p == "/v1/usage/models":
-		s.usageModels(w, r, cl)
 	case r.Method == http.MethodGet && p == "/v1/session":
 		s.session(w, r, cl)
-	case r.Method == http.MethodGet && p == "/v1/account/balance":
-		s.balance(w, r)
-	case r.Method == http.MethodGet && p == "/v1/account/quota":
-		s.quota(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/v1/videos/"):
 		s.job(w, r, cl, p)
 	case r.Method == http.MethodPost && p == "/v1/x/search":
@@ -248,9 +239,14 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request, cl *config.C
 	}
 	snap := s.cat.Snapshot()
 	for _, id := range real {
-		it := item{ID: id, Object: "model", Created: s.startedAt.Unix(), OwnedBy: "kenari"}
+		it := item{ID: id, Object: "model", Created: s.startedAt.Unix(), OwnedBy: "upstream"}
 		if snap != nil && snap.Models[id] != nil {
 			m := snap.Models[id]
+			if m.IsLocal() {
+				it.OwnedBy = "local"
+			} else if m.ProviderID() != "" {
+				it.OwnedBy = m.ProviderID()
+			}
 			it.Modality, it.ContextLength = m.Endpoint, m.Context
 			it.ToolCall, it.Vision, it.Reasoning = m.ToolCall, m.Vision, m.Reasoning
 			it.EffortLevels = m.EffortLevels
@@ -291,40 +287,31 @@ type pricing struct {
 type line struct {
 	Unit    string  `json:"unit"`
 	Variant string  `json:"variant,omitempty"`
-	Micro   float64 `json:"micro_idr"`
+	USD     float64 `json:"usd"`
 }
 
-// micro turns a Rupiah price into the micro-Rupiah the API publishes.
-func micro(idr float64) *float64 {
-	v := idr * 1e6
-	return &v
-}
+func ptr(v float64) *float64 { return &v }
 
-// priceOf is the catalogue price of a model right now: the token prices for a
-// chat-like model, the unit lines for a media model. It is nil when the
-// catalogue publishes no price at all.
 func priceOf(m *catalog.Model, now time.Time) *pricing {
 	if m == nil {
 		return nil
 	}
 	if tokenBilled(m.Endpoint) {
-		// A chat model is priced per token: input, output and the cache read. The
-		// unit lines of the catalogue do not say which is which, so the three
-		// fields are used instead. The catalogue holds Rupiah per 1M tokens; the
-		// API publishes micro-Rupiah, so the numbers are scaled.
 		in, out, cached := m.Effective(now, 0)
-		p := &pricing{Currency: "IDR", Unit: "micro_idr_per_1m_tokens"}
+		p := &pricing{Currency: "USD", Unit: "usd_per_1m_tokens"}
 		if m.Free || (in == 0 && out == 0) {
 			return p
 		}
-		p.Input, p.Output, p.CacheRead = micro(in), micro(out), micro(cached)
+		p.Input, p.Output, p.CacheRead = ptr(in), ptr(out), ptr(cached)
+		if m.CacheWriteUSD > 0 {
+			p.CacheWrite = ptr(m.CacheWriteUSD)
+		}
 		return p
 	}
-	// Media is priced per unit: an image, a second of audio, a song.
 	if len(m.Lines) > 0 {
-		out := &pricing{Currency: "IDR", Unit: m.Lines[0].Unit}
+		out := &pricing{Currency: "USD", Unit: m.Lines[0].Unit}
 		for _, l := range m.Lines {
-			out.Lines = append(out.Lines, line{Unit: l.Unit, Variant: l.Variant, Micro: l.IDR * 1e6})
+			out.Lines = append(out.Lines, line{Unit: l.Unit, Variant: l.Variant, USD: l.USD})
 		}
 		return out
 	}
@@ -365,6 +352,12 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*reqBody, *ro
 		return nil, &route.Error{Status: 400, Code: "bad_request", Message: "body must be a JSON object"}
 	}
 	_ = json.Unmarshal(b.json["model"], &b.model)
+	if b.model == "" && strings.HasPrefix(r.URL.Path, "/v1beta/models/") {
+		rest := strings.TrimPrefix(r.URL.Path, "/v1beta/models/")
+		if idx := strings.IndexByte(rest, ':'); idx > 0 {
+			b.model = rest[:idx]
+		}
+	}
 	return b, nil
 }
 
@@ -415,8 +408,20 @@ func (s *Server) effortOf(b *reqBody) (effort.Level, bool) {
 	if b == nil || b.json == nil {
 		return "", false
 	}
-	var m map[string]any
-	if err := json.Unmarshal(b.raw, &m); err != nil {
+	m := make(map[string]any, 2)
+	if raw, ok := b.json["reasoning_effort"]; ok {
+		var v any
+		if json.Unmarshal(raw, &v) == nil {
+			m["reasoning_effort"] = v
+		}
+	}
+	if raw, ok := b.json["reasoning"]; ok {
+		var v any
+		if json.Unmarshal(raw, &v) == nil {
+			m["reasoning"] = v
+		}
+	}
+	if len(m) == 0 {
 		return "", false
 	}
 	return effort.Parse(m)
@@ -441,6 +446,9 @@ func sessionKey(r *http.Request, b *reqBody) string {
 		}
 	}
 	raw := b.json["messages"]
+	if len(raw) == 0 {
+		raw = b.json["input"]
+	}
 	if len(raw) == 0 {
 		return ""
 	}
@@ -487,10 +495,10 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, cl *config.Client)
 	}
 
 	// A preset that has spent its day's cap serves nothing more until midnight (ADR 0043).
-	if capIDR := cl.Presets[plan.Preset].DailyCapIDR; plan.Preset != "" && capIDR > 0 {
-		if spent := s.presetSpentToday(cl.Name, plan.Preset); spent >= capIDR {
+	if capUSD := cl.Presets[plan.Preset].DailyCapUSD; plan.Preset != "" && capUSD > 0 {
+		if spent := s.presetSpentToday(cl.Name, plan.Preset); spent >= capUSD {
 			writeErr(w, r.URL.Path, 429, "daily_cap_reached",
-				fmt.Sprintf("preset %q has reached its daily cap of Rp %.0f; it serves again at midnight", plan.Preset, capIDR), s.untilMidnight())
+				fmt.Sprintf("preset %q has reached its daily cap of $%.2f; it serves again at midnight", plan.Preset, capUSD), s.untilMidnight())
 			return
 		}
 	}
@@ -504,6 +512,9 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, cl *config.Client)
 	var isStream bool
 	if body.json != nil {
 		_ = json.Unmarshal(body.json["stream"], &isStream)
+	}
+	if strings.Contains(r.URL.Path, ":streamGenerateContent") {
+		isStream = true
 	}
 	streamUsage := isStream && strings.HasPrefix(r.URL.Path, "/v1/chat/completions")
 
@@ -749,20 +760,31 @@ type failure struct {
 	contextOverflow bool
 }
 
-// conn is the connection settings of a provider. A model or key naming a provider the configuration no longer
-// has (it was removed while a request was in flight) falls back to the built-in one rather than panicking.
-func (s *Server) conn(cfg *config.Config, provider string) config.ProviderConn {
-	if c, ok := cfg.Provider(provider); ok {
+// conn is the connection settings of a provider.
+func (s *Server) conn(cfg *config.Config, providerID string) config.Provider {
+	if c, ok := cfg.Provider(providerID); ok {
 		return c
 	}
-	c, _ := cfg.Provider("")
-	return c
+	if len(cfg.Providers) > 0 {
+		return cfg.Providers[0]
+	}
+	return config.Provider{ID: providerID, Type: "openai", BaseURL: config.DefaultBaseURL("openai"), FirstByteSecs: 60, MusicTimeoutSec: 900, UserAgent: "xellter/1.0"}
+}
+
+func toProviderConn(p config.Provider) provider.Conn {
+	return provider.Conn{
+		ID: p.ID, Type: p.Type, BaseURL: p.BaseURL, UserAgent: p.UserAgent,
+		Currency: p.Currency, USDPerUnit: p.USDPerUnit,
+	}
 }
 
 func (s *Server) send(r *http.Request, at route.Attempt, payload []byte, ctype string, stream bool, cfg *config.Config) sendResult {
 	ctx, cancel := context.WithCancel(r.Context())
 	conn := s.conn(cfg, at.Model.ProviderID())
 	limit := time.Duration(conn.FirstByteSecs) * time.Second
+	if limit <= 0 {
+		limit = 60 * time.Second
+	}
 	switch {
 	case at.Model.Endpoint == "music":
 		limit = time.Duration(conn.MusicTimeoutSec) * time.Second
@@ -771,24 +793,23 @@ func (s *Server) send(r *http.Request, at route.Attempt, payload []byte, ctype s
 	}
 	var timedOut atomic.Bool
 	timer := time.AfterFunc(limit, func() { timedOut.Store(true); cancel() })
-	base := conn.BaseURL
+	targetURL := conn.BaseURL + r.URL.Path
 	if at.Model.IsLocal() {
-		base = at.Model.BaseURL
+		targetURL = at.Model.BaseURL + r.URL.Path
 	}
-	url := base + r.URL.Path
 	if r.URL.RawQuery != "" {
-		url += "?" + r.URL.RawQuery
+		targetURL += "?" + r.URL.RawQuery
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	copyHeaders(req.Header, r.Header)
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
-	if !at.Model.IsLocal() { // a local server gets no upstream key (ADR 0033)
-		req.Header.Set("Authorization", "Bearer "+at.Key.Secret())
-		req.Header.Set("x-api-key", at.Key.Secret())
+	if !at.Model.IsLocal() {
+		provider.Get(conn.Type).PrepareRequest(req, toProviderConn(conn), at.Key.Secret(), r.URL.Path, at.Model.WireID())
+	} else {
+		req.Header.Set("User-Agent", conn.UserAgent)
 	}
-	req.Header.Set("User-Agent", conn.UserAgent)
 	t0 := s.Now()
 	resp, err := s.hc.Do(req)
 	timer.Stop()
@@ -976,42 +997,17 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, cl *config.Client
 	}
 }
 
-// cost is the price of a finished request in rupiah. The catalog prices of a provider that quotes another currency
-// are converted with an estimated rate (ADR 0043), so the log, the usage figures and the daily cap share one unit.
+// cost is the price of a finished request in canonical USD.
 func (s *Server) cost(cl *config.Client, at route.Attempt, plan *route.Plan, b *reqBody, u usage, covered bool, now time.Time, snap *catalog.Snapshot) float64 {
 	m := at.Model
 	if m.Free {
 		return 0
 	}
-	var c float64
 	if tokenBilled(m.Endpoint) {
-		c = usageCost(m, u.in, u.out, u.cached, at.Key.FreeCache(m, snap, now), now)
-	} else {
-		unit, variant, n := mediaUnits(m, b)
-		c = mediaCost(m, unit, variant, n)
+		return usageCost(m, u.in, u.out, u.cached, at.Key.FreeCache(m, snap, now), now)
 	}
-	return c * s.idrRate(m.ProviderID(), snap)
-}
-
-// idrRate is the rupiah value of one unit of the currency a provider quotes in: 1 for the default (IDR). A rate that
-// cannot be known counts as 1 rather than hiding the cost.
-func (s *Server) idrRate(provider string, snap *catalog.Snapshot) float64 {
-	cfg := s.cfg.Load()
-	if cfg == nil {
-		return 1
-	}
-	pc, ok := cfg.Provider(provider)
-	if !ok {
-		return 1
-	}
-	var usd float64
-	if snap != nil {
-		usd = snap.USDIDR
-	}
-	if r, ok := pc.IDRRate(usd); ok {
-		return r
-	}
-	return 1
+	unit, variant, n := mediaUnits(m, b)
+	return mediaCost(m, unit, variant, n)
 }
 
 // mediaUnits is what a media request asked for: the catalog price unit, the price variant when the request names
@@ -1095,9 +1091,9 @@ func mediaCost(m *catalog.Model, unit, variant string, n float64) float64 {
 			continue
 		}
 		if variant != "" && l.Variant == variant {
-			return l.IDR * n
+			return l.USD * n
 		}
-		if best == nil || l.IDR < best.IDR {
+		if best == nil || l.USD < best.USD {
 			best = l
 		}
 	}
@@ -1105,9 +1101,9 @@ func mediaCost(m *catalog.Model, unit, variant string, n float64) float64 {
 		return 0
 	}
 	if unit == "1k_chars" {
-		return best.IDR * n / 1000
+		return best.USD * n / 1000
 	}
-	return best.IDR * n
+	return best.USD * n
 }
 
 // ---- video jobs ----
@@ -1128,8 +1124,7 @@ func (s *Server) job(w http.ResponseWriter, r *http.Request, cl *config.Client, 
 	defer cancel()
 	conn := s.conn(cfg, key.Provider())
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, conn.BaseURL+r.URL.Path, nil)
-	req.Header.Set("Authorization", "Bearer "+key.Secret())
-	req.Header.Set("User-Agent", conn.UserAgent)
+	provider.Get(conn.Type).PrepareRequest(req, toProviderConn(conn), key.Secret(), r.URL.Path, "")
 	resp, err := s.hc.Do(req)
 	if err != nil {
 		writeErr(w, p, 502, "upstream_unavailable", trimErr(err), 5*time.Second)
@@ -1357,5 +1352,5 @@ func (b *replayBody) Close() error { return b.rest.Close() }
 // tokenBilled reports whether a catalog endpoint is priced per token (input, and output where it has any) rather
 // than per media unit. An embedding model is token-billed on its input.
 func tokenBilled(endpoint string) bool {
-	return endpoint == "chat" || endpoint == "systemone" || endpoint == "embeddings"
+	return endpoint == "chat" || endpoint == "systemone" || endpoint == "embeddings" || endpoint == "rerank"
 }

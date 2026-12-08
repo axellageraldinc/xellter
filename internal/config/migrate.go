@@ -8,14 +8,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// legacyConfig is the pre-rewrite shape, read only to migrate it. It is deliberately a private copy: the
-// old structs are gone from the package so nothing can accidentally depend on them again.
+// legacyConfig is the pre-rewrite shape, read only to migrate it.
 type legacyConfig struct {
-	Server  Server `yaml:"server"`
-	Kenari  Kenari `yaml:"kenari"`
+	Server  Server       `yaml:"server"`
+	Kenari  LegacyKenari `yaml:"kenari"`
 	Routing struct {
-		// StickySession is the rewrite-era global switch. It became a per-preset
-		// toggle (ADR 0025); the migration carries the intent over.
 		StickySession *bool `yaml:"sticky_session"`
 	} `yaml:"routing"`
 	Clients []struct {
@@ -36,22 +33,22 @@ type legacyConfig struct {
 	} `yaml:"clients"`
 }
 
-// Migrate converts a pre-rewrite configuration into the current shape. It is lossy on purpose: the removed
-// knobs have no equivalent, and a preset's pool starts empty unless the old preset was a combo with an
-// explicit model list. The caller decides whether to write the result.
+// Migrate converts a pre-rewrite configuration into the current shape.
 func Migrate(data []byte) (*Config, string, error) {
 	var old legacyConfig
 	if err := yaml.Unmarshal(data, &old); err != nil {
 		return nil, "", fmt.Errorf("parse the old config: %w", err)
 	}
 	c := Default()
-	c.Server, c.Kenari = old.Server, old.Kenari
+	c.Server = old.Server
+	lk := old.Kenari
+	c.LegacyKenari = &lk
 	var notes []string
 	for _, oc := range old.Clients {
 		cl := Client{Name: oc.Name, Enabled: oc.Enabled, Purpose: "general", KeyHash: oc.KeyHash, KeyHint: oc.KeyHint, Note: oc.Note,
 			Presets: map[string]Preset{}}
 		for _, k := range oc.Keys {
-			cl.Keys = append(cl.Keys, Upstream{Name: k.Name, KeyEnv: k.KeyEnv})
+			cl.LegacyKeys = append(cl.LegacyKeys, Upstream{Name: k.Name, KeyEnv: k.KeyEnv, Provider: "kenari"})
 		}
 		names := make([]string, 0, len(oc.Presets))
 		for n := range oc.Presets {
@@ -69,8 +66,6 @@ func Migrate(data []byte) (*Config, string, error) {
 				category = CategoryOfPreset(n)
 			}
 			p := Preset{Category: category, Optimization: "balanced", Models: append([]string(nil), op.Models...)}
-			// The old global switch becomes the per-preset toggle (ADR 0025). A file
-			// that never said anything keeps the sticky default.
 			if old.Routing.StickySession != nil {
 				p.Sticky = new(*old.Routing.StickySession)
 			}

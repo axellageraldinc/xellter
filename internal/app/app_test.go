@@ -205,9 +205,17 @@ func setupWith(t testing.TB, mutate func(*config.Config), source func(f *fake) c
 	cfg.Server.DataDir = filepath.Join(dir, "data")
 	cfg.Server.SecretsFile = filepath.Join(cfg.Server.DataDir, "secrets.env")
 	cfg.Server.AuthRecord = filepath.Join(cfg.Server.DataDir, "auth.json")
-	cfg.Kenari.BaseURL = f.srv.URL
+	cfg.Providers = []config.Provider{{
+		ID: "kenari", Type: "kenari", BaseURL: f.srv.URL, UserAgent: "test", AccountKeyEnv: "KENARI_ACCOUNT_KEY", BareIDs: true,
+		Keys: []config.ProviderKey{
+			{Name: "plan", KeyEnv: "KEY_PLAN", Clients: []string{"babu"}},
+			{Name: "topup", KeyEnv: "KEY_TOPUP", Clients: []string{"babu"}},
+			{Name: "locked-k", KeyEnv: "KEY_LOCKED", Clients: []string{"locked"}},
+			{Name: "direct-k", KeyEnv: "KEY_DIRECT", Clients: []string{"direct"}},
+			{Name: "coded-k", KeyEnv: "KEY_CODED", Clients: []string{"coded"}},
+		},
+	}}
 	key := "xl-testkey"
-	one := func(env string) []config.Upstream { return []config.Upstream{{Name: "k", KeyEnv: env}} }
 	// babu: every category, all models, so a test can drive any endpoint.
 	all := map[string]config.Preset{
 		"text":  {Category: "chat", Optimization: "cheapest", Models: []string{"free-a:free", "cheap-b", "pro-c", "promo-d"}},
@@ -215,16 +223,13 @@ func setupWith(t testing.TB, mutate func(*config.Config), source func(f *fake) c
 		"stt":   {Category: "audio_transcription", Optimization: "cheapest", Models: []string{"stt-1"}},
 	}
 	cfg.Clients = []config.Client{
-		{Name: "babu", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey(key), KeyHint: "…babu",
-			Keys:    []config.Upstream{{Name: "plan", KeyEnv: "KEY_PLAN"}, {Name: "topup", KeyEnv: "KEY_TOPUP"}},
-			Presets: all},
-		{Name: "locked", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-locked"), Keys: one("KEY_LOCKED"),
+		{Name: "babu", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey(key), KeyHint: "…babu", Presets: all},
+		{Name: "locked", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-locked"),
 			Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b"}}}},
 		{Name: "off", Enabled: false, Purpose: "general", KeyHash: proxy.HashKey("xl-off"), Presets: all},
-		// direct: one model in its pool, so naming that model directly is allowed and nothing else is
-		{Name: "direct", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-direct"), Keys: one("KEY_DIRECT"),
+		{Name: "direct", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-direct"),
 			Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b"}}}},
-		{Name: "coded", Enabled: true, Purpose: "coding", KeyHash: proxy.HashKey("xl-coded"), Keys: one("KEY_CODED"),
+		{Name: "coded", Enabled: true, Purpose: "coding", KeyHash: proxy.HashKey("xl-coded"),
 			Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "balanced", Models: []string{"cheap-b", "pro-c", "promo-d"}}}},
 	}
 	if mutate != nil {
@@ -242,7 +247,7 @@ func setupWith(t testing.TB, mutate func(*config.Config), source func(f *fake) c
 			t.Fatal(err)
 		}
 	}
-	var src catalog.Source = &catalog.Kenari{BaseURL: f.srv.URL, UA: "test", HTTP: f.srv.Client()}
+	var src catalog.Source
 	if source != nil {
 		src = source(f)
 	}
@@ -655,7 +660,7 @@ func TestModelListShowsOnlyAllowedPresets(t *testing.T) {
 func TestLearnsAllowedModelsFromRestrictedKey(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
 		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"pro-c", "cheap-b"}}
-		c.Clients[0].Keys = c.Clients[0].Keys[:1]
+		c.Providers[0].Keys = c.Providers[0].Keys[:1]
 	})
 	e.f.chat = func(c call, n int) (int, string) {
 		if c.Model == "free-a:free" { // the model the cheapest preset serves first is not allowed on this key

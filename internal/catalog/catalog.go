@@ -1,21 +1,20 @@
-// Package catalog mirrors the kenari public catalog (models, live prices,
-// promos, plans, free-tier limits) into an immutable in-memory snapshot.
+// Package catalog mirrors provider model catalogs (models, live USD prices,
+// promos, optional subscription plans and tier limits) into an immutable
+// in-memory snapshot.
 package catalog
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
-const micro = 1e6
+// DefaultUSDIDR is the fallback IDR-per-USD rate used when a provider does not
+// publish a live exchange rate.
+const DefaultUSDIDR = 17500.0
 
 // Promo is a time-limited discount; prices on Model already include it.
 type Promo struct {
@@ -24,72 +23,68 @@ type Promo struct {
 	EndsAt     time.Time `json:"ends_at"`
 }
 
-// Upcoming is a scheduled price change.
+// Upcoming is a scheduled price change, in USD per 1M tokens.
 type Upcoming struct {
 	EffectiveAt time.Time `json:"effective_at"`
-	InIDR       float64   `json:"in_idr"`
-	OutIDR      float64   `json:"out_idr"`
+	InUSD       float64   `json:"in_usd"`
+	OutUSD      float64   `json:"out_usd"`
 }
 
-// Line is a per-unit price (image, second, 1k chars, song).
+// Line is a per-unit price (image, second, 1k chars, song, request) in USD.
 type Line struct {
 	Unit    string  `json:"unit"`
 	Variant string  `json:"variant"`
-	IDR     float64 `json:"idr"`
+	USD     float64 `json:"usd"`
 }
 
-// Model is one catalog entry with prices in IDR.
+// Model is one catalog entry with all prices normalized to canonical USD.
 type Model struct {
 	ID        string   `json:"id"`
 	Owner     string   `json:"owner"`
-	Endpoint  string   `json:"endpoint"` // chat | images | videos | audio_speech | audio_transcription | music | embeddings | other
+	Endpoint  string   `json:"endpoint"` // chat | images | videos | audio_speech | audio_transcription | music | systemone | embeddings | rerank | other
 	Endpoints []string `json:"endpoints"`
 	Context   int      `json:"context"`
 	Free      bool     `json:"free"`
 	ToolCall  bool     `json:"tool_call"`
 	Reasoning bool     `json:"reasoning"`
-	// EffortLevels are the reasoning efforts kenari publishes for this model (its
-	// `supported_reasoning_levels`). Empty means kenari publishes nothing, which is
-	// NOT the same as "no levels": an empty list says nothing about the model, and
-	// measured upstreams accept efforts kenari does not list (ADR 0026).
+	// EffortLevels are the reasoning efforts the provider publishes for this model.
+	// Empty says nothing about the model (ADR 0026).
 	EffortLevels []string `json:"effort_levels,omitempty"`
-	// EffortToggle says the model has a reasoning switch that can be turned off
-	// (kenari's `reasoning_toggle`).
-	EffortToggle bool       `json:"effort_toggle,omitempty"`
-	Vision       bool       `json:"vision"`
-	Protocols    []string   `json:"protocols"`
-	InIDR        float64    `json:"in_idr"` // IDR per 1M tokens
-	OutIDR       float64    `json:"out_idr"`
-	CachedIDR    float64    `json:"cached_idr"`      // cache read
-	CacheWrite   float64    `json:"cache_write_idr"` // 0 = kenari publishes no value; shown as — in the panel
-	Lines        []Line     `json:"lines"`
-	Promo        *Promo     `json:"promo,omitempty"`
-	Upcoming     *Upcoming  `json:"upcoming,omitempty"`
-	SunsetAt     *time.Time `json:"sunset_at,omitempty"`
-	Subscriber   bool       `json:"subscriber_only"`
-	FreeSibling  string     `json:"-"` // id of the paid twin of a ":free" model
-	// BaseURL is set on a model served from this machine (ADR 0033): requests go there, with no kenari
-	// key. UpstreamModel is the name that server knows the model by.
+	// EffortToggle says the model has a reasoning switch that can be turned off.
+	EffortToggle bool `json:"effort_toggle,omitempty"`
+	Vision       bool `json:"vision"`
+	// Protocols are the wire protocols this model natively accepts (e.g.
+	// openai_chat, anthropic_messages, openai_responses, gemini_generate, ...).
+	Protocols     []string   `json:"protocols,omitempty"`
+	InUSD         float64    `json:"in_usd"` // USD per 1M tokens
+	OutUSD        float64    `json:"out_usd"`
+	CachedUSD     float64    `json:"cached_usd"`      // cache read USD per 1M tokens
+	CacheWriteUSD float64    `json:"cache_write_usd"` // 0 = not published
+	Lines         []Line     `json:"lines,omitempty"`
+	Promo         *Promo     `json:"promo,omitempty"`
+	Upcoming      *Upcoming  `json:"upcoming,omitempty"`
+	SunsetAt      *time.Time `json:"sunset_at,omitempty"`
+	Subscriber    bool       `json:"subscriber_only,omitempty"`
+	FreeSibling   string     `json:"-"` // id of the paid twin of a ":free" model
+	// BaseURL is set on a model served from this machine (ADR 0033): requests go
+	// there with no provider key. UpstreamModel is the name the upstream knows.
 	BaseURL       string `json:"base_url,omitempty"`
 	UpstreamModel string `json:"upstream_model,omitempty"`
-	// Provider is the upstream the model belongs to. Empty means the built-in one (config.DefaultProvider), which
-	// is also what a snapshot saved before providers existed says (ADR 0040).
+	// Provider is the upstream provider ID this model belongs to.
 	Provider string `json:"provider,omitempty"`
 }
 
-// DefaultProvider is the provider of a model that names none.
-const DefaultProvider = "kenari"
-
 // ProviderID is the provider the model belongs to.
 func (m *Model) ProviderID() string {
-	if m == nil || m.Provider == "" {
-		return DefaultProvider
+	if m == nil {
+		return ""
 	}
 	return m.Provider
 }
 
-// WireID is the model name the upstream knows. A model of an extra provider is listed as "<provider>/<id>" here
-// and sent as "<id>"; a local model is sent under the name its server knows.
+// WireID is the model name the upstream knows. A model of a provider is listed as
+// "<provider>/<id>" here (unless BareIDs was set) and sent as "<id>"; a local
+// model is sent under the name its server knows.
 func (m *Model) WireID() string {
 	if m.UpstreamModel != "" {
 		return m.UpstreamModel
@@ -97,7 +92,7 @@ func (m *Model) WireID() string {
 	return m.ID
 }
 
-// IsLocal reports whether the model runs on this machine instead of at kenari.
+// IsLocal reports whether the model runs on this machine instead of a remote provider.
 func (m *Model) IsLocal() bool { return m != nil && m.BaseURL != "" }
 
 // Local describes a model served from this machine.
@@ -105,9 +100,7 @@ type Local struct {
 	ID, Category, BaseURL, Model string
 }
 
-// WithLocal returns a source that adds the local models to what src fetches. A model whose id kenari
-// already uses is left alone, so a local entry can never shadow a kenari model. locals is read on every
-// fetch, so a reloaded configuration takes effect at the next refresh.
+// WithLocal returns a source that adds local models to what src fetches.
 func WithLocal(src Source, locals func() []Local) Source { return localSource{src, locals} }
 
 type localSource struct {
@@ -118,7 +111,15 @@ type localSource struct {
 func (l localSource) Fetch(ctx context.Context) (*Snapshot, error) {
 	s, err := l.Source.Fetch(ctx)
 	if err != nil {
-		return nil, err
+		// Even if all remote providers failed, serve local models if configured.
+		lms := l.locals()
+		if len(lms) == 0 {
+			return nil, err
+		}
+		s = &Snapshot{Models: map[string]*Model{}, Plans: map[string][]Plan{}, Tiers: map[string]FreeTier{}, USDIDR: DefaultUSDIDR, Fetched: time.Now(), Degraded: true}
+	}
+	if s.Models == nil {
+		s.Models = map[string]*Model{}
 	}
 	for _, lm := range l.locals() {
 		if _, taken := s.Models[lm.ID]; taken {
@@ -128,59 +129,77 @@ func (l localSource) Fetch(ctx context.Context) (*Snapshot, error) {
 		if up == "" {
 			up = lm.ID
 		}
-		s.Models[lm.ID] = &Model{ID: lm.ID, Owner: "local", Endpoint: lm.Category, Endpoints: []string{lm.Category},
-			Free: true, BaseURL: strings.TrimRight(lm.BaseURL, "/"), UpstreamModel: up}
+		s.Models[lm.ID] = &Model{
+			ID: lm.ID, Owner: "local", Endpoint: lm.Category, Endpoints: []string{lm.Category},
+			Protocols: []string{lm.Category}, Free: true,
+			BaseURL: strings.TrimRight(lm.BaseURL, "/"), UpstreamModel: up,
+		}
 	}
 	return s, nil
 }
 
-// Plan is a kenari subscription.
+// Plan is a provider subscription plan (e.g. kenari plans) with budgets in USD.
 type Plan struct {
-	Name       string   `json:"name"`
-	PriceIDR   float64  `json:"price_idr"`
-	Budget5h   float64  `json:"budget_5h_idr"` // 0 = no ceiling
-	BudgetWeek float64  `json:"budget_week_idr"`
-	BudgetMon  float64  `json:"budget_month_idr"`
-	Scope      []string `json:"scope_models"`
-	FreeCache  []string `json:"free_cache_models"`
+	Name          string   `json:"name"`
+	PriceUSD      float64  `json:"price_usd"`
+	Budget5hUSD   float64  `json:"budget_5h_usd"` // 0 = no ceiling
+	BudgetWeekUSD float64  `json:"budget_week_usd"`
+	BudgetMonUSD  float64  `json:"budget_month_usd"`
+	Scope         []string `json:"scope_models"`
+	FreeCache     []string `json:"free_cache_models"`
 }
 
-// TierLimit is a free-tier style limit.
+// TierLimit is a free-tier style rate limit.
 type TierLimit struct {
 	RPM   int `json:"rpm"`
 	Daily int `json:"daily"` // 0 = unlimited
 }
 
-// FreeTier maps tier name to limits.
+// FreeTier maps tier name to limits for providers that enforce tiered free quotas.
 type FreeTier struct {
-	Free   TierLimit `json:"free"`
-	Topup  TierLimit `json:"topup"`
-	Plan   TierLimit `json:"plan"`
-	Thresh float64   `json:"threshold_idr"`
+	Free      TierLimit `json:"free"`
+	Topup     TierLimit `json:"topup"`
+	Plan      TierLimit `json:"plan"`
+	ThreshUSD float64   `json:"threshold_usd"`
 }
 
-// Snapshot is one immutable view of the catalog.
+// Snapshot is one immutable view of the merged catalog across all providers.
 type Snapshot struct {
-	Models   map[string]*Model `json:"models"`
-	Plans    []Plan            `json:"plans"`
-	Tier     FreeTier          `json:"free_tier"`
-	USDIDR   float64           `json:"usd_idr"`
-	Fetched  time.Time         `json:"fetched"`
-	Degraded bool              `json:"-"`
+	Models   map[string]*Model   `json:"models"`
+	Plans    map[string][]Plan   `json:"plans,omitempty"` // provider ID -> plans
+	Tiers    map[string]FreeTier `json:"tiers,omitempty"` // provider ID -> free tier
+	USDIDR   float64             `json:"usd_idr,omitempty"`
+	Fetched  time.Time           `json:"fetched"`
+	Degraded bool                `json:"-"`
 }
 
-// Plan returns the named plan (case-insensitive).
-func (s *Snapshot) Plan(name string) *Plan {
-	for i := range s.Plans {
-		if strings.EqualFold(s.Plans[i].Name, name) {
-			return &s.Plans[i]
+// Plan returns the named plan (case-insensitive) for a provider.
+func (s *Snapshot) Plan(providerID, name string) *Plan {
+	if s == nil {
+		return nil
+	}
+	for i := range s.Plans[providerID] {
+		if strings.EqualFold(s.Plans[providerID][i].Name, name) {
+			return &s.Plans[providerID][i]
 		}
 	}
 	return nil
 }
 
+// HasTier reports whether providerID publishes tiered free-quota limits.
+func (s *Snapshot) HasTier(providerID string) (FreeTier, bool) {
+	if s == nil || s.Tiers == nil {
+		return FreeTier{}, false
+	}
+	t, ok := s.Tiers[providerID]
+	return t, ok
+}
+
 // IDs returns sorted model ids.
 func (s *Snapshot) IDs() []string {
+	if s == nil {
+		return nil
+	}
 	ids := make([]string, 0, len(s.Models))
 	for id := range s.Models {
 		ids = append(ids, id)
@@ -189,7 +208,7 @@ func (s *Snapshot) IDs() []string {
 	return ids
 }
 
-// Source fetches the catalog; it is an interface so tests can use a fake.
+// Source fetches a catalog snapshot; it is an interface so tests and adapters can implement it.
 type Source interface {
 	Fetch(ctx context.Context) (*Snapshot, error)
 }
@@ -208,7 +227,7 @@ type KV interface {
 	KVSet(k, v string)
 }
 
-const cacheKey = "catalog.snapshot"
+const cacheKey = "catalog.snapshot.v2"
 
 // New creates a catalog; cache (optional) persists the last good snapshot.
 func New(src Source, cache KV) *Catalog {
@@ -268,287 +287,18 @@ func (c *Catalog) Run(ctx context.Context, interval func() time.Duration, logf f
 	}
 }
 
-// ---- kenari HTTP source ----
-
-// Kenari is the live source.
-type Kenari struct {
-	BaseURL string
-	UA      string
-	HTTP    *http.Client
-}
-
-func (k *Kenari) get(ctx context.Context, p string, out any) error {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, k.BaseURL+p, nil)
-	req.Header.Set("User-Agent", k.UA) // the default Go UA is blocked with 403
-	req.Header.Set("Accept", "application/json")
-	resp, err := k.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("GET %s: HTTP %d", p, resp.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out)
-}
-
-type rawModel struct {
-	ID            string   `json:"id"`
-	OwnedBy       string   `json:"owned_by"`
-	Endpoints     []string `json:"endpoints"`
-	ContextLength int      `json:"context_length"`
-	ToolCall      bool     `json:"tool_call"`
-	Reasoning     bool     `json:"reasoning"`
-	// ReasoningToggle says the model can have its reasoning switched off.
-	ReasoningToggle bool `json:"reasoning_toggle"`
-	// SupportedReasoningLevels are the efforts kenari publishes for the model.
-	SupportedReasoningLevels []string `json:"supported_reasoning_levels"`
-	Protocols                []string `json:"protocols"`
-	SunsetAt                 *int64   `json:"sunset_at"`
-	Modalities               struct {
-		Input []string `json:"input"`
-	} `json:"modalities"`
-	Pricing struct {
-		Free       bool     `json:"free"`
-		Input      *float64 `json:"input"`
-		Output     *float64 `json:"output"`
-		CacheRead  *float64 `json:"cache_read"`
-		CacheWrite *float64 `json:"cache_write"`
-	} `json:"pricing"`
-	Lines []struct {
-		Unit    string  `json:"unit"`
-		Variant *string `json:"variant"`
-		Micro   float64 `json:"micro_idr"`
-	} `json:"pricing_lines"`
-}
-
-type rawPromo struct {
-	PercentOff float64 `json:"percent_off"`
-	StartsAt   int64   `json:"starts_at"`
-	EndsAt     int64   `json:"ends_at"`
-}
-
-type rawItem struct {
-	Model         string          `json:"model"`
-	Subscriber    bool            `json:"subscriber_only"`
-	Promo         *rawPromo       `json:"promo"`
-	UpcomingPrice json.RawMessage `json:"upcoming_price"`
-	SunsetAt      *int64          `json:"sunset_at"`
-	ImageMicro    *float64        `json:"image_micro_idr_per_image"`
-}
-
-// Fetch implements Source.
-func (k *Kenari) Fetch(ctx context.Context) (*Snapshot, error) {
-	var models struct {
-		Data []rawModel `json:"data"`
-	}
-	if err := k.get(ctx, "/v1/models", &models); err != nil {
-		return nil, err
-	}
-	if len(models.Data) == 0 {
-		return nil, errors.New("empty model list")
-	}
-	s := &Snapshot{Models: map[string]*Model{}, Fetched: time.Now(), USDIDR: 17500}
-	for _, r := range models.Data {
-		m := &Model{ID: r.ID, Owner: r.OwnedBy, Endpoints: r.Endpoints, Context: r.ContextLength, Free: r.Pricing.Free || strings.HasSuffix(r.ID, ":free"),
-			ToolCall: r.ToolCall, Reasoning: r.Reasoning, Protocols: r.Protocols,
-			EffortToggle: r.ReasoningToggle, EffortLevels: r.SupportedReasoningLevels}
-		m.Endpoint = "other"
-		if len(r.Endpoints) > 0 {
-			m.Endpoint = r.Endpoints[0]
-			if m.Endpoint == "embedding" { // kenari may name it either way; the rest of xellter says "embeddings"
-				m.Endpoint = "embeddings"
-			}
-		}
-		for _, in := range r.Modalities.Input {
-			if in == "image" {
-				m.Vision = true
-			}
-		}
-		if r.Pricing.Input != nil {
-			m.InIDR = *r.Pricing.Input / micro
-		}
-		if r.Pricing.Output != nil {
-			m.OutIDR = *r.Pricing.Output / micro
-		}
-		if r.Pricing.CacheRead != nil {
-			m.CachedIDR = *r.Pricing.CacheRead / micro
-		} else {
-			m.CachedIDR = m.InIDR
-		}
-		if r.Pricing.CacheWrite != nil {
-			m.CacheWrite = *r.Pricing.CacheWrite / micro
-		}
-		for _, l := range r.Lines {
-			v := ""
-			if l.Variant != nil {
-				v = *l.Variant
-			}
-			m.Lines = append(m.Lines, Line{Unit: l.Unit, Variant: v, IDR: l.Micro / micro})
-		}
-		if r.SunsetAt != nil && *r.SunsetAt > 0 {
-			t := time.Unix(*r.SunsetAt, 0)
-			m.SunsetAt = &t
-		}
-		if strings.HasSuffix(r.ID, ":free") {
-			m.FreeSibling = strings.TrimSuffix(r.ID, ":free")
-		}
-		s.Models[m.ID] = m
-	}
-
-	// System One and embedding models live on their own catalog listings (?modality=) and are preset categories of
-	// their own. They are not chat models: nothing here mixes them into the chat pool. Both are priced per token.
-	for _, side := range []struct{ query, endpoint string }{{"systemone", "systemone"}, {"embedding", "embeddings"}} {
-		var sys struct {
-			Data []rawModel `json:"data"`
-		}
-		if err := k.get(ctx, "/v1/models?modality="+side.query, &sys); err != nil {
-			continue
-		}
-		for _, r := range sys.Data {
-			if _, taken := s.Models[r.ID]; taken {
-				continue
-			}
-			m := &Model{ID: r.ID, Owner: r.OwnedBy, Endpoint: side.endpoint, Endpoints: []string{side.endpoint},
-				Free: r.Pricing.Free || strings.HasSuffix(r.ID, ":free"), Context: r.ContextLength}
-			if r.Pricing.Input != nil {
-				m.InIDR = *r.Pricing.Input / micro
-			}
-			if r.Pricing.Output != nil {
-				m.OutIDR = *r.Pricing.Output / micro
-			}
-			if r.Pricing.CacheRead != nil {
-				m.CachedIDR = *r.Pricing.CacheRead / micro
-			} else {
-				m.CachedIDR = m.InIDR
-			}
-			if r.Pricing.CacheWrite != nil {
-				m.CacheWrite = *r.Pricing.CacheWrite / micro
-			}
-			if strings.HasSuffix(r.ID, ":free") {
-				m.FreeSibling = strings.TrimSuffix(r.ID, ":free")
-			}
-			s.Models[m.ID] = m
-		}
-	}
-
-	// Public pricing: promos, upcoming prices, subscriber-only flags, free tier.
-	var pricing struct {
-		FreeTier struct {
-			Daily int `json:"daily"`
-			RPM   int `json:"rpm"`
-			Next  struct {
-				Daily int `json:"daily"`
-				RPM   int `json:"rpm"`
-			} `json:"next"`
-			Plan struct {
-				Daily int `json:"daily"`
-				RPM   int `json:"rpm"`
-			} `json:"plan"`
-			Threshold float64 `json:"threshold_idr"`
-		} `json:"free_tier"`
-		USDIDR float64   `json:"usd_idr_rate"`
-		Items  []rawItem `json:"items"`
-	}
-	if err := k.get(ctx, "/api/public/pricing", &pricing); err == nil {
-		s.Tier = FreeTier{
-			Free: TierLimit{pricing.FreeTier.RPM, pricing.FreeTier.Daily}, Topup: TierLimit{pricing.FreeTier.Next.RPM, pricing.FreeTier.Next.Daily},
-			Plan: TierLimit{pricing.FreeTier.Plan.RPM, pricing.FreeTier.Plan.Daily}, Thresh: pricing.FreeTier.Threshold,
-		}
-		if pricing.USDIDR > 0 {
-			s.USDIDR = pricing.USDIDR
-		}
-		for _, it := range pricing.Items {
-			m := s.Models[it.Model]
-			if m == nil {
-				continue
-			}
-			m.Subscriber = it.Subscriber
-			if it.Promo != nil && it.Promo.EndsAt > 0 {
-				m.Promo = &Promo{PercentOff: it.Promo.PercentOff, StartsAt: time.Unix(it.Promo.StartsAt, 0), EndsAt: time.Unix(it.Promo.EndsAt, 0)}
-			}
-			if m.SunsetAt == nil && it.SunsetAt != nil && *it.SunsetAt > 0 {
-				t := time.Unix(*it.SunsetAt, 0)
-				m.SunsetAt = &t
-			}
-			if m.Endpoint == "images" && len(m.Lines) == 0 && it.ImageMicro != nil {
-				m.Lines = append(m.Lines, Line{Unit: "image", IDR: *it.ImageMicro / micro})
-			}
-			if u := parseUpcoming(it.UpcomingPrice); u != nil {
-				m.Upcoming = u
-			}
-		}
-	}
-	if s.Tier.Free.RPM == 0 {
-		s.Tier = FreeTier{Free: TierLimit{5, 50}, Topup: TierLimit{10, 1000}, Plan: TierLimit{25, 0}, Thresh: 10000}
-	}
-
-	var plans []struct {
-		Name      string   `json:"name"`
-		Price     float64  `json:"price_idr"`
-		B5h       float64  `json:"budget_5h_micro_idr"`
-		BWeek     float64  `json:"budget_week_micro_idr"`
-		BMonth    float64  `json:"budget_month_micro_idr"`
-		Scope     []string `json:"scope_models"`
-		FreeCache []string `json:"free_cache_models"`
-	}
-	var plansResp json.RawMessage
-	if err := k.get(ctx, "/api/plans", &plansResp); err == nil {
-		if json.Unmarshal(plansResp, &plans) != nil {
-			var wrapped struct {
-				Data []json.RawMessage `json:"data"`
-			}
-			if json.Unmarshal(plansResp, &wrapped) == nil {
-				b, _ := json.Marshal(wrapped.Data)
-				_ = json.Unmarshal(b, &plans)
-			}
-		}
-		for _, p := range plans {
-			s.Plans = append(s.Plans, Plan{Name: p.Name, PriceIDR: p.Price, Budget5h: p.B5h / micro, BudgetWeek: p.BWeek / micro, BudgetMon: p.BMonth / micro, Scope: p.Scope, FreeCache: p.FreeCache})
-		}
-	}
-
-	return s, nil
-}
-
-func parseUpcoming(raw json.RawMessage) *Upcoming {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
-	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
-		return nil
-	}
-	num := func(keys ...string) float64 {
-		for _, k := range keys {
-			if v, ok := m[k].(float64); ok {
-				return v
-			}
-		}
-		return 0
-	}
-	u := &Upcoming{InIDR: num("price_in_micro_idr_per_1m", "input") / micro, OutIDR: num("price_out_micro_idr_per_1m", "output") / micro}
-	if t := num("effective_at", "starts_at", "at"); t > 0 {
-		u.EffectiveAt = time.Unix(int64(t), 0)
-	}
-	if u.EffectiveAt.IsZero() {
-		return nil
-	}
-	return u
-}
-
-// Effective returns the price the model will have at time t, honouring promo
-// expiry and scheduled changes. The listed price already includes a running promo.
+// Effective returns the USD price per 1M tokens the model will have at time t,
+// honouring promo expiry and scheduled changes.
 func (m *Model) Effective(t time.Time, lookahead time.Duration) (in, out, cached float64) {
-	in, out, cached = m.InIDR, m.OutIDR, m.CachedIDR
+	in, out, cached = m.InUSD, m.OutUSD, m.CachedUSD
 	if m.Promo != nil && !m.Promo.EndsAt.IsZero() && t.After(m.Promo.EndsAt) && m.Promo.PercentOff > 0 && m.Promo.PercentOff < 100 {
-		f := 100 / (100 - m.Promo.PercentOff) // promo ended: back to list price
+		f := 100 / (100 - m.Promo.PercentOff)
 		in, out, cached = in*f, out*f, cached*f
 	}
 	if u := m.Upcoming; u != nil && !u.EffectiveAt.After(t.Add(lookahead)) {
-		in, out = u.InIDR, u.OutIDR
-		if m.InIDR > 0 {
-			cached = cached * (u.InIDR / m.InIDR)
+		in, out = u.InUSD, u.OutUSD
+		if m.InUSD > 0 {
+			cached = cached * (u.InUSD / m.InUSD)
 		}
 	}
 	return
@@ -560,9 +310,9 @@ func (m *Model) PromoActive(t time.Time, minRemaining time.Duration) bool {
 	return p != nil && p.PercentOff > 0 && !t.Before(p.StartsAt) && p.EndsAt.Sub(t) >= minRemaining
 }
 
-// Undiscounted returns the token prices without a running promo.
+// Undiscounted returns the USD token prices without a running promo.
 func (m *Model) Undiscounted() (in, out float64) {
-	in, out = m.InIDR, m.OutIDR
+	in, out = m.InUSD, m.OutUSD
 	if p := m.Promo; p != nil && p.PercentOff > 0 && p.PercentOff < 100 {
 		f := 100 / (100 - p.PercentOff)
 		in, out = in*f, out*f

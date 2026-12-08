@@ -33,7 +33,7 @@ func (a *App) SpendSpikes(now time.Time) []spend.Spike {
 		}
 		return out
 	}
-	return spend.Find(cost(now.Add(-time.Hour)), cost(now.Add(-time.Duration(spend.Window)*time.Hour)), al.SpikeFactor, al.SpikeMinIDR)
+	return spend.Find(cost(now.Add(-time.Hour)), cost(now.Add(-time.Duration(spend.Window)*time.Hour)), al.SpikeFactor, al.SpikeMinUSD)
 }
 
 // alertKey is where the send times are kept, so a restart does not send an alert again within alertRepeat.
@@ -65,10 +65,10 @@ func (a *App) saveAlerted() {
 
 // SpikeText is the sentence the panel and the webhook show for a spike.
 func SpikeText(s spend.Spike) string {
-	if s.UsualIDR < 1 {
-		return fmt.Sprintf("%s spent Rp %.0f in the last hour and has no history to compare with.", s.Client, s.HourIDR)
+	if s.UsualUSD < 0.01 {
+		return fmt.Sprintf("%s spent $%.2f in the last hour and has no history to compare with.", s.Client, s.HourUSD)
 	}
-	return fmt.Sprintf("%s spent Rp %.0f in the last hour, %.0f times its usual Rp %.0f an hour.", s.Client, s.HourIDR, s.HourIDR/s.UsualIDR, s.UsualIDR)
+	return fmt.Sprintf("%s spent $%.2f in the last hour, %.0f times its usual $%.2f an hour.", s.Client, s.HourUSD, s.HourUSD/s.UsualUSD, s.UsualUSD)
 }
 
 // NotifySpikes sends each new spike to the webhook, once per client per alertRepeat. The body is metadata only:
@@ -86,7 +86,7 @@ func (a *App) NotifySpikes(ctx context.Context, now time.Time) {
 			continue
 		}
 		body, _ := json.Marshal(map[string]any{
-			"text": "xellter: " + SpikeText(s), "client": s.Client, "hour_idr": s.HourIDR, "usual_hour_idr": s.UsualIDR,
+			"text": "xellter: " + SpikeText(s), "client": s.Client, "hour_usd": s.HourUSD, "usual_hour_usd": s.UsualUSD,
 		})
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")

@@ -71,7 +71,7 @@ func TestConversationsWithTheSamePromptAreNotOneSession(t *testing.T) {
 // A model that does not answer within first_byte_timeout_s is slow, not gone: it is logged as a timeout
 // (not as the caller leaving) and the next model answers.
 func TestAFirstByteTimeoutIsLoggedAsATimeout(t *testing.T) {
-	e := setup(t, func(c *config.Config) { c.Kenari.FirstByteSecs = 1 })
+	e := setup(t, func(c *config.Config) { c.Providers[0].FirstByteSecs = 1 })
 	hung := map[string]bool{"free-a:free": true, "cheap-b": true, "pro-c": true}
 	e.f.chat = func(c call, n int) (int, string) {
 		if hung[c.Model] {

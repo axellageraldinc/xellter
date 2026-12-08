@@ -38,7 +38,7 @@ type usageTotals struct {
 	OutTok   int64    `json:"out_tok"`
 	Cached   int64    `json:"cached_tok"`
 	RTKSaved int64    `json:"rtk_saved"`
-	Cost     float64  `json:"cost_idr"`
+	Cost     float64  `json:"cost_usd"`
 	Savings  []saving `json:"savings,omitempty"`
 }
 
@@ -57,7 +57,7 @@ type usageRow struct {
 	OutTok       int64    `json:"out_tok"`
 	Cached       int64    `json:"cached_tok"`
 	RTKSaved     int64    `json:"rtk_saved"`
-	Cost         float64  `json:"cost_idr"`
+	Cost         float64  `json:"cost_usd"`
 	P99MS        int      `json:"p99_latency_ms"`
 	Savings      []saving `json:"savings,omitempty"`
 	// Removed marks a client that is no longer in the configuration: its old
@@ -105,9 +105,15 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 500, "cannot read the request log")
 		return
 	}
+	cfg := h.a.Cfg()
+	fx := cfg.Server.USDIDR
+	if snap := h.a.Cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
+		fx = snap.USDIDR
+	}
 	out := map[string]any{
 		"window": window, "since": since, "client": client, "preset": preset,
-		"series": series, "kenari": h.kenariStrip(now, since),
+		"series": series, "account_strip": h.accountStrip(now, since),
+		"display_currency": cfg.Server.DisplayCurrency, "usd_idr": fx,
 	}
 	// X search is a service, not a model: it gets its own summary beside the tables.
 	if sr, err := h.a.St.Search(since, client); err == nil && sr.Calls > 0 {
@@ -298,34 +304,35 @@ func billingLabel(b string) string {
 	return b
 }
 
-// kenariStrip is kenari's own view: the plan windows and the balance, next to
-// what xellter's log says. Requirement 19.
-func (h *Handler) kenariStrip(now, since time.Time) map[string]any {
+// accountStrip returns the plan windows and balance of the first provider
+// account that reports them (empty if no provider polls account data).
+func (h *Handler) accountStrip(now, since time.Time) map[string]any {
 	snap := h.a.Cat.Snapshot()
 	var acct *upstream.Account
+	var st upstream.AccountStatus
 	for _, a := range h.a.Pool.Accounts() {
-		if a.Name == upstream.DefaultAccount { // the plan strip is kenari's: other providers have no plan windows
-			acct = a
+		s := a.Status(snap, now)
+		if s.Plan != "" || !s.BalanceAt.IsZero() {
+			acct, st = a, s
+			break
 		}
 	}
 	out := map[string]any{"configured": acct != nil}
 	if acct == nil {
 		return out
 	}
-	st := acct.Status(snap, now)
 	out["account"] = st
 	windows := make([]map[string]any, 0, len(st.Windows))
 	for name, w := range st.Windows {
 		windows = append(windows, map[string]any{
-			"name": name, "label": windowName(name), "used_idr": w.UsedRP, "budget_idr": w.BudgetRP,
-			"remaining_idr": w.RemainingRP, "used_frac": w.UsedFrac, "resets_at": w.ResetsAt,
+			"name": name, "label": windowName(name), "used_usd": w.UsedUSD, "budget_usd": w.BudgetUSD,
+			"remaining_usd": w.RemainingUSD, "used_frac": w.UsedFrac, "resets_at": w.ResetsAt,
 		})
 	}
 	sort.Slice(windows, func(i, j int) bool {
 		return winRank(windows[i]["name"].(string)) < winRank(windows[j]["name"].(string))
 	})
 	out["windows"] = windows
-	// What kenari actually took from the balance in the window, next to what the log priced those calls at.
 	if mv, err := h.a.St.BalanceMove(acct.Name, since); err == nil {
 		var keys []string
 		for _, k := range h.a.Pool.Keys() {
@@ -335,8 +342,8 @@ func (h *Handler) kenariStrip(now, since time.Time) map[string]any {
 		}
 		payg, _ := h.a.St.PaygCost(keys, since)
 		out["balance_move"] = map[string]any{
-			"spent_idr": mv.Spent, "topped_up_idr": mv.ToppedUp, "samples": mv.Samples,
-			"covered_s": int(mv.Covered.Seconds()), "payg_catalog_idr": payg,
+			"spent_usd": mv.Spent, "topped_up_usd": mv.ToppedUp, "samples": mv.Samples,
+			"covered_s": int(mv.Covered.Seconds()), "payg_catalog_usd": payg,
 		}
 	}
 	return out

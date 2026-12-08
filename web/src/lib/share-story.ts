@@ -1,9 +1,11 @@
 /** Renders the saved-cost card as a 1080x1920 story image and shares or downloads it. */
 
+import { money } from '@/lib/format'
+
 export type StoryRow = {
   model: string
-  baseline_idr: number
-  saved_idr: number
+  baseline_usd: number
+  saved_usd: number
   saved_pct: number
 }
 
@@ -21,8 +23,8 @@ const RED = '#f04438'
 const CARD_H = 170
 const CARD_GAP = 24
 
-function rupiah(n: number): string {
-  return 'Rp ' + Math.round(n).toLocaleString('en-US')
+function fmt(n: number): string {
+  return money(n)
 }
 
 /** fit shrinks the font until the text fits the width. */
@@ -90,7 +92,7 @@ function background(ctx: CanvasRenderingContext2D) {
 function card(ctx: CanvasRenderingContext2D, r: StoryRow, y: number) {
   const x = 80
   const w = W - 160
-  const ok = r.saved_idr >= 0
+  const ok = r.saved_usd >= 0
   const tone = ok ? '#32d583' : '#f97066'
 
   ctx.beginPath()
@@ -107,13 +109,13 @@ function card(ctx: CanvasRenderingContext2D, r: StoryRow, y: number) {
   ctx.fillText(r.model, x + 40, y + 62)
   ctx.fillStyle = '#9aa3b2'
   ctx.font = `400 28px ${FONT}`
-  ctx.fillText(`would cost ${rupiah(r.baseline_idr)}`, x + 40, y + 108)
+  ctx.fillText(`would cost ${fmt(r.baseline_usd)}`, x + 40, y + 108)
 
   ctx.textAlign = 'right'
   ctx.fillStyle = tone
-  ctx.font = fit(ctx, (ok ? '' : '-') + rupiah(Math.abs(r.saved_idr)), 800, 46, 330)
-  ctx.fillText((ok ? '' : '-') + rupiah(Math.abs(r.saved_idr)), x + w - 40, y + 66)
-  if (r.baseline_idr > 0) {
+  ctx.font = fit(ctx, (ok ? '' : '-') + fmt(Math.abs(r.saved_usd)), 800, 46, 330)
+  ctx.fillText((ok ? '' : '-') + fmt(Math.abs(r.saved_usd)), x + w - 40, y + 66)
+  if (r.baseline_usd > 0) {
     ctx.fillStyle = '#c8ced9'
     ctx.font = `500 28px ${FONT}`
     ctx.fillText(`${Math.abs(r.saved_pct).toFixed(0)}% ${ok ? 'saved' : 'more'}`, x + w - 40, y + 108)
@@ -126,7 +128,7 @@ function card(ctx: CanvasRenderingContext2D, r: StoryRow, y: number) {
   ctx.roundRect(bx, y + 136, bw, 8, 4)
   ctx.fillStyle = 'rgba(255,255,255,0.10)'
   ctx.fill()
-  const frac = r.baseline_idr > 0 ? Math.max(0, Math.min(1, r.saved_idr / r.baseline_idr)) : 0
+  const frac = r.baseline_usd > 0 ? Math.max(0, Math.min(1, r.saved_usd / r.baseline_usd)) : 0
   if (frac > 0) {
     ctx.beginPath()
     ctx.roundRect(bx, y + 136, Math.max(8, bw * frac), 8, 4)
@@ -175,8 +177,8 @@ export function renderStory(d: StoryData): Promise<Blob> {
   ctx.font = `600 34px ${FONT}`
   ctx.fillText(d.windowLabel.toUpperCase(), W / 2, 580 + shift)
 
-  const ok = hero.saved_idr >= 0
-  const amount = (ok ? '' : '-') + rupiah(Math.abs(hero.saved_idr))
+  const ok = hero.saved_usd >= 0
+  const amount = (ok ? '' : '-') + fmt(Math.abs(hero.saved_usd))
   ctx.font = fit(ctx, amount, 800, 200, W - 140)
   const hy = 790 + shift
   const grad = ctx.createLinearGradient(0, hy - 160, 0, hy)
@@ -188,7 +190,7 @@ export function renderStory(d: StoryData): Promise<Blob> {
   ctx.fillText(amount, W / 2, hy)
   ctx.shadowBlur = 0
 
-  if (hero.baseline_idr > 0) {
+  if (hero.baseline_usd > 0) {
     const label = `${Math.abs(hero.saved_pct).toFixed(0)}% ${ok ? 'cheaper' : 'more'} than ${hero.model}`
     ctx.font = fit(ctx, label, 600, 38, W - 220)
     const w = Math.min(W - 120, ctx.measureText(label).width + 80)
@@ -200,7 +202,7 @@ export function renderStory(d: StoryData): Promise<Blob> {
   // the real spend is the same in every comparison, so it is said once
   ctx.fillStyle = '#9aa3b2'
   ctx.font = `500 34px ${FONT}`
-  ctx.fillText(`you paid ${rupiah(hero.baseline_idr - hero.saved_idr)}`, W / 2, hy + 178)
+  ctx.fillText(`you paid ${fmt(hero.baseline_usd - hero.saved_usd)}`, W / 2, hy + 178)
 
   rows.forEach((r, i) => card(ctx, r, 1050 + shift + i * (CARD_H + CARD_GAP)))
 

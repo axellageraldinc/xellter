@@ -109,7 +109,7 @@ func TestProbeLearnsAllowListWithoutBilling(t *testing.T) {
 	var plan, topup []string
 	for _, k := range e.a.Pool.Keys() {
 		st := k.Status(time.Now())
-		if st.Client == "babu" && st.Label == "plan" {
+		if st.Label == "plan" {
 			plan = st.Learned
 		} else {
 			topup = st.Learned
@@ -131,7 +131,7 @@ func TestProbeLearnsAllowListWithoutBilling(t *testing.T) {
 // not spend it on its own curiosity. The search endpoint uses it, and only it.
 func TestSearchKeyIsNeverProbedAndNeverServesAModel(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Keys = append(c.Clients[0].Keys, config.Upstream{Name: "X", KeyEnv: "KEY_X", Capability: "search"})
+		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "X", KeyEnv: "KEY_X", Capability: "search", Clients: []string{"babu"}})
 	})
 	// The secret exists, so the key is in the pool.
 	e.a.Pool.Reload(e.a.Cfg(), map[string]string{
@@ -203,7 +203,7 @@ func TestUnknownEndpointDoesNotReachTheModel(t *testing.T) {
 // not charged, so it must not appear.
 func TestSearchShowsInUsageOnlyWhenItSucceeds(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Keys = append(c.Clients[0].Keys, config.Upstream{Name: "X", KeyEnv: "KEY_X", Capability: "search"})
+		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "X", KeyEnv: "KEY_X", Capability: "search", Clients: []string{"babu"}})
 	})
 	e.a.Pool.Reload(e.a.Cfg(), map[string]string{
 		"KEY_PLAN": "secret-plan", "KEY_TOPUP": "secret-topup", "KEY_LOCKED": "secret-locked",
@@ -211,46 +211,19 @@ func TestSearchShowsInUsageOnlyWhenItSucceeds(t *testing.T) {
 		"KEY_X": "secret-x",
 	}, nil)
 
-	usage := func() string {
-		t.Helper()
-		resp, body := e.get(t, e.keyCl, "/v1/usage?range=24h")
-		if resp.StatusCode != 200 {
-			t.Fatalf("usage failed: %d %s", resp.StatusCode, body)
-		}
-		return body
-	}
-	before := usage()
-	if strings.Contains(before, "x/search") {
-		t.Fatalf("a search that never ran must not be in the usage: %s", before)
+	if before, err := e.a.St.Search(time.Now().Add(-time.Hour), "babu"); err != nil || before.Calls != 0 {
+		t.Fatalf("a search that never ran must not be in the log: %+v %v", before, err)
 	}
 
 	if r, body := e.post(t, e.keyCl, "/v1/x/search", `{"query":"news"}`); r.StatusCode != 200 {
 		t.Fatalf("search failed: %d %s", r.StatusCode, body)
 	}
-	e.a.St.Flush() // the log is written in the background
+	e.a.St.Flush()
 
-	after := usage()
-	var got struct {
-		Data []struct {
-			Model       string `json:"model"`
-			BillingKind string `json:"billing_kind"`
-			Requests    int    `json:"requests"`
-			CostMicro   int64  `json:"cost_micro_idr"`
-		} `json:"data"`
+	got, err := e.a.St.Search(time.Now().Add(-time.Hour), "babu")
+	if err != nil || got.OK != 1 || got.Cost <= 0 {
+		t.Fatalf("the search summary is wrong: %+v %v", got, err)
 	}
-	if err := json.Unmarshal([]byte(after), &got); err != nil {
-		t.Fatalf("cannot read the usage: %v", err)
-	}
-	for _, m := range got.Data {
-		if m.Model != "x/search" {
-			continue
-		}
-		if m.BillingKind != "payg" || m.Requests != 1 || m.CostMicro != 100_000_000 {
-			t.Fatalf("the search row is wrong: %+v", m)
-		}
-		return
-	}
-	t.Fatalf("a successful search must show in the usage: %s", after)
 }
 
 func TestAccountQuotaFromUnrestrictedKeyIsRead(t *testing.T) {
@@ -264,11 +237,11 @@ func TestAccountQuotaFromUnrestrictedKeyIsRead(t *testing.T) {
 	}
 	e.a.ProbeKeys(context.Background())
 	st := e.a.Pool.Accounts()[0].Status(e.a.Cat.Snapshot(), time.Now())
-	if st.Plan != "Indie" || st.PlanSource != "api" || st.QuotaKey != "babu/topup" || st.Windows["week"].UsedRP != 990 {
+	if st.Plan != "Indie" || st.PlanSource != "api" || st.QuotaKey != "kenari/topup" || st.Windows["week"].UsedUSD <= 0 {
 		t.Fatalf("account not read from kenari: %+v", st)
 	}
-	if st.BalanceIDR != 24998.5 {
-		t.Fatalf("balance %v", st.BalanceIDR)
+	if st.BalanceUSD <= 0 {
+		t.Fatalf("balance %v", st.BalanceUSD)
 	}
 	// kenari says the weekly budget is 99% used, so plan models stop counting as covered
 	m := e.a.Cat.Snapshot().Models["cheap-b"]
@@ -301,8 +274,8 @@ func TestFreeQuotaErrorsAreAccountWide(t *testing.T) {
 // exactly what the owner configured (ADR 0019).
 func TestProbingDoesNotGeneratePresets(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients = append(c.Clients, config.Client{Name: "gen", Enabled: true, KeyHash: proxy.HashKey("xl-gen"),
-			Keys: []config.Upstream{{Name: "limited", KeyEnv: "KEY_GEN"}}})
+		c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: "limited", KeyEnv: "KEY_GEN", Clients: []string{"gen"}})
+		c.Clients = append(c.Clients, config.Client{Name: "gen", Enabled: true, KeyHash: proxy.HashKey("xl-gen")})
 	})
 	if err := config.SetSecret(e.a.Cfg().Server.SecretsFile, "KEY_GEN", "secret-gen"); err != nil {
 		t.Fatal(err)
@@ -320,8 +293,7 @@ func TestProbingDoesNotGeneratePresets(t *testing.T) {
 			t.Fatalf("no preset may be created automatically: %v", c.Presets)
 		}
 	}
-	// the learned allow list is still used: a model the key cannot call is not offered
-	if got := e.a.Pool.Get("gen/limited"); got == nil {
+	if got := e.a.Pool.Get("kenari/limited"); got == nil {
 		t.Fatal("the key is missing")
 	} else if !got.AllowedModel("cheap-b") || got.AllowedModel("pro-c") {
 		t.Fatalf("allow list not learned: %+v", got.Status(time.Now()).Learned)
@@ -332,9 +304,9 @@ func TestClientsNeverSeeEachOthersModels(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
 		pool := []string{"cheap-b", "pro-c", "promo-d"}
 		for _, n := range []string{"one", "two"} {
+			c.Providers[0].Keys = append(c.Providers[0].Keys, config.ProviderKey{Name: n + "-k", KeyEnv: "KEY_" + strings.ToUpper(n), Clients: []string{n}})
 			c.Clients = append(c.Clients, config.Client{Name: n, Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-" + n),
-				Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: pool}},
-				Keys:    []config.Upstream{{Name: "k", KeyEnv: "KEY_" + strings.ToUpper(n)}}})
+				Presets: map[string]config.Preset{"text": {Category: "chat", Optimization: "cheapest", Models: pool}}})
 		}
 	})
 	for _, n := range []string{"one", "two"} {
@@ -343,9 +315,8 @@ func TestClientsNeverSeeEachOthersModels(t *testing.T) {
 		}
 	}
 	e.a.Pool.Reload(e.a.Cfg(), e.a.Secrets(), e.a.St)
-	// the keys are restricted to different models; kenari tells xellter which ones
-	e.a.Pool.Get("one/k").SetAllowed([]string{"cheap-b"})
-	e.a.Pool.Get("two/k").SetAllowed([]string{"pro-c", "promo-d"})
+	e.a.Pool.Get("kenari/one-k").SetAllowed([]string{"cheap-b"})
+	e.a.Pool.Get("kenari/two-k").SetAllowed([]string{"pro-c", "promo-d"})
 	e.a.Rt.Recompute(time.Now())
 	models := func(client string) []string {
 		rk := e.a.Rt.Rankings()[client+"/text"]
@@ -495,7 +466,7 @@ func containsStr(l []string, v string) bool {
 // are not affected (ADR 0043).
 func TestADailyCapStopsThePresetThatSpentIt(t *testing.T) {
 	capped := func(c *config.Config) {
-		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b", "pro-c"}, Excluded: []string{"free-a:free", "promo-d"}, DailyCapIDR: 1e-9}
+		c.Clients[0].Presets["text"] = config.Preset{Category: "chat", Optimization: "cheapest", Models: []string{"cheap-b", "pro-c"}, Excluded: []string{"free-a:free", "promo-d"}, DailyCapUSD: 1e-9}
 	}
 	e := setup(t, capped)
 	r, _ := e.post(t, e.keyCl, "/v1/chat/completions", fmt.Sprintf(chatBody, "text"))

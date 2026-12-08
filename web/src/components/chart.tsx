@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { cn } from '@/lib/utils'
 
-export type Point = { bucket: string; requests: number; errors: number; cost_idr: number; rtk_saved: number }
+export type Point = { bucket: string; requests: number; errors: number; cost_usd: number; rtk_saved: number }
 
 /**
  * Chart draws the requests over time as a bar chart, in plain SVG: no chart

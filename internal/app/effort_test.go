@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/axellageraldinc/xellter/internal/app"
-	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/store"
 )
 
@@ -284,12 +283,11 @@ func TestAReadOnlyCommandDoesNotOverwriteWhatWasLearned(t *testing.T) {
 	e.a.Rt.Efforts().Record("cheap-b", "none", time.Now())
 	e.a.Close()
 
-	src := &catalog.Kenari{BaseURL: e.f.srv.URL, UA: "test", HTTP: e.f.srv.Client()}
-	reader, err := app.New(e.path, src) // the read-only command: loads, holds
+	reader, err := app.New(e.path, nil) // the read-only command: loads, holds
 	if err != nil {
 		t.Fatal(err)
 	}
-	running, err := app.New(e.path, src) // the running gateway learns something new and writes it
+	running, err := app.New(e.path, nil) // the running gateway learns something new and writes it
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +295,7 @@ func TestAReadOnlyCommandDoesNotOverwriteWhatWasLearned(t *testing.T) {
 	running.Close()
 	reader.Close() // it learned nothing, so it writes nothing
 
-	verify, err := app.New(e.path, src)
+	verify, err := app.New(e.path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,8 +308,7 @@ func TestAReadOnlyCommandDoesNotOverwriteWhatWasLearned(t *testing.T) {
 // reopen builds a new app over the data directory of e, as a restart does.
 func reopen(t *testing.T, e *env) *app.App {
 	t.Helper()
-	src := &catalog.Kenari{BaseURL: e.f.srv.URL, UA: "test", HTTP: e.f.srv.Client()}
-	a, err := app.New(e.path, src)
+	a, err := app.New(e.path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

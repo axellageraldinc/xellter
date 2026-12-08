@@ -1,4 +1,4 @@
-// Command xellter is a small, fast LLM gateway/router in front of kenari.id.
+// Command xellter is a multi-provider LLM gateway and router.
 package main
 
 import (
@@ -26,16 +26,16 @@ import (
 	"github.com/axellageraldinc/xellter/internal/store"
 )
 
-const usage = `xellter - LLM gateway for kenari.id
+const usage = `xellter - multi-provider LLM gateway and router
 
 Usage:
   xellter serve        [-config xellter.yaml]
   xellter check        [-config xellter.yaml]        validate the config
   xellter migrate      [-config f] [-write]           convert a pre-rewrite config to the current shape
-  xellter explain      [-config f] [-client c] [-preset name]  print the current ranking and why (fetches the catalog, probes keys)
+  xellter explain      [-config f] [-client c] [-preset name]  print the current ranking and why (fetches catalogs, probes keys)
   xellter admin init   [-config f] [-username u] [-from-record file] [-credentials-out file] [-force]
   xellter client add   [-config f] -name N [-purpose general|coding|agentic|vision|bulk] [-out file]
-  xellter key add      [-config f] -client N -name K     read the kenari key from stdin
+  xellter key add      [-config f] -provider P -name K [-client C]  read the provider key from stdin
   xellter version
 `
 
@@ -127,11 +127,13 @@ func check(args []string) error {
 		return err
 	}
 	keys, presets := 0, 0
+	for _, p := range c.Providers {
+		keys += len(p.Keys)
+	}
 	for _, cl := range c.Clients {
-		keys += len(cl.Keys)
 		presets += len(cl.Presets)
 	}
-	fmt.Printf("ok: %d clients, %d kenari keys, %d presets\n", len(c.Clients), keys, presets)
+	fmt.Printf("ok: %d providers, %d clients, %d provider keys, %d presets\n", len(c.Providers), len(c.Clients), keys, presets)
 	return nil
 }
 
@@ -174,7 +176,7 @@ func explain(args []string) error {
 		fmt.Printf("\n== %s / %s (%s, %s, purpose %s)  models in the pool: %d  routed against: %d\n",
 			r.Client, r.Preset, r.Category, r.Optimization, r.Purpose, pool, len(r.Candidates))
 		for i, c := range r.Candidates {
-			fmt.Printf("%2d. %-34s %-8s Rp%-9.2f quality %.2f (%s)  %s\n", i+1, c.Model, c.Billing, c.CostIDR, c.Bench, c.BenchSource, c.Reason)
+			fmt.Printf("%2d. %-34s %-8s $%-9.4f quality %.2f (%s)  %s\n", i+1, c.Model, c.Billing, c.CostUSD, c.Bench, c.BenchSource, c.Reason)
 		}
 		if len(r.Candidates) == 0 {
 			fmt.Println("    (no usable model)")
@@ -338,11 +340,12 @@ func clientCmd(args []string) error {
 
 func keyCmd(args []string) error {
 	if len(args) == 0 || args[0] != "add" {
-		return errors.New("usage: xellter key add -client C -name K  (key on stdin)")
+		return errors.New("usage: xellter key add -provider P -name K [-client C]  (key on stdin)")
 	}
 	fs := flag.NewFlagSet("key add", flag.ExitOnError)
 	path := cfgPath(fs)
-	client := fs.String("client", "", "client name")
+	provID := fs.String("provider", "", "provider id")
+	client := fs.String("client", "", "optional client name to scope this key to")
 	name := fs.String("name", "", "key name")
 	_ = fs.Parse(args[1:])
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
@@ -350,29 +353,38 @@ func keyCmd(args []string) error {
 		return err
 	}
 	value := strings.TrimSpace(string(raw))
-	if value == "" || *client == "" || *name == "" {
-		return errors.New("need -client, -name and the key on stdin")
+	if value == "" || *name == "" {
+		return errors.New("need -provider, -name and the key on stdin")
 	}
 	c, err := loadConfig(*path)
 	if err != nil {
 		return err
 	}
-	for i := range c.Clients {
-		if c.Clients[i].Name != *client {
+	pid := *provID
+	if pid == "" && len(c.Providers) > 0 {
+		pid = c.Providers[0].ID
+	}
+	for i := range c.Providers {
+		if c.Providers[i].ID != pid {
 			continue
 		}
-		env := "KENARI_KEY_" + strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(*client+"_"+*name))
-		c.Clients[i].Keys = append(c.Clients[i].Keys, config.Upstream{Name: *name, KeyEnv: env})
+		rep := strings.NewReplacer("-", "_", ".", "_")
+		env := strings.ToUpper(rep.Replace(pid)) + "_KEY_" + strings.ToUpper(rep.Replace(*name))
+		pk := config.ProviderKey{Name: *name, KeyEnv: env}
+		if *client != "" {
+			pk.Clients = []string{*client}
+		}
+		c.Providers[i].Keys = append(c.Providers[i].Keys, pk)
 		if err := config.SetSecret(c.Server.SecretsFile, env, value); err != nil {
 			return err
 		}
 		if err := saveConfig(*path, c); err != nil {
 			return err
 		}
-		fmt.Printf("key %q added to client %q (restart or use the panel to have it probed)\n", *name, *client)
+		fmt.Printf("key %q added to provider %q\n", *name, pid)
 		return nil
 	}
-	return fmt.Errorf("no such client %q", *client)
+	return fmt.Errorf("no such provider %q", pid)
 }
 
 func split(s string) []string {

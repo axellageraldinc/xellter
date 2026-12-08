@@ -474,7 +474,11 @@ func Match(rows []Row, models map[string]*catalog.Model) []Score {
 				continue
 			}
 			by := index[name]
-			for _, k := range catalogKeys(id) {
+			wire := m.WireID()
+			if _, after, ok := strings.Cut(wire, "/"); ok {
+				wire = after
+			}
+			for _, k := range catalogKeys(wire) {
 				r, ok := by[k]
 				if !ok {
 					continue

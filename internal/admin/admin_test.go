@@ -48,9 +48,12 @@ func newTestApp(t *testing.T) *app.App {
 	c.Server.DataDir = filepath.Join(dir, "data")
 	c.Server.SecretsFile = filepath.Join(c.Server.DataDir, "secrets.env")
 	c.Server.AuthRecord = filepath.Join(c.Server.DataDir, "auth-record.json")
+	c.Providers = []config.Provider{{
+		ID: "kenari", Type: "kenari", BaseURL: "https://kenari.id", BareIDs: true,
+		Keys: []config.ProviderKey{{Name: "main", KeyEnv: "KENARI_KEY_BABU", Clients: []string{"babu"}}},
+	}}
 	c.Clients = []config.Client{{
 		Name: "babu", Enabled: true, Purpose: "general",
-		Keys: []config.Upstream{{Name: "main", KeyEnv: "KENARI_KEY_BABU"}},
 		Presets: map[string]config.Preset{
 			"text":  {Category: "chat", Optimization: "balanced", Models: []string{"cheap-b"}},
 			"image": config.DefaultPreset("images"),
@@ -65,10 +68,12 @@ func newTestApp(t *testing.T) *app.App {
 	}
 	snap := &catalog.Snapshot{
 		Models: map[string]*catalog.Model{
-			"cheap-b": {ID: "cheap-b", Endpoint: "chat", Context: 128000, ToolCall: true, InIDR: 100, OutIDR: 300, CachedIDR: 10},
-			"pro-c":   {ID: "pro-c", Endpoint: "chat", Context: 200000, ToolCall: true, InIDR: 5000, OutIDR: 15000, CachedIDR: 500},
+			"cheap-b": {ID: "cheap-b", Provider: "kenari", Endpoint: "chat", Context: 128000, ToolCall: true, InUSD: 100, OutUSD: 300, CachedUSD: 10},
+			"pro-c":   {ID: "pro-c", Provider: "kenari", Endpoint: "chat", Context: 200000, ToolCall: true, InUSD: 5000, OutUSD: 15000, CachedUSD: 500},
 		},
-		Tier:    catalog.FreeTier{Free: catalog.TierLimit{RPM: 5, Daily: 50}, Topup: catalog.TierLimit{RPM: 10, Daily: 1000}, Plan: catalog.TierLimit{RPM: 25}},
+		Tiers: map[string]catalog.FreeTier{
+			"kenari": {Free: catalog.TierLimit{RPM: 5, Daily: 50}, Topup: catalog.TierLimit{RPM: 10, Daily: 1000}, Plan: catalog.TierLimit{RPM: 25}},
+		},
 		Fetched: time.Now(),
 	}
 	a, err := app.New(path, staticSource{snap})
@@ -433,9 +438,9 @@ func TestCatalogModelsForAPreset(t *testing.T) {
 			Free       bool    `json:"free"`
 			Billing    string  `json:"billing"`
 			Callable   bool    `json:"callable"`
-			InIDR      float64 `json:"in_idr"`
-			OutIDR     float64 `json:"out_idr"`
-			RefCost    float64 `json:"ref_cost_idr"`
+			InUSD      float64 `json:"in_usd"`
+			OutUSD     float64 `json:"out_usd"`
+			RefCost    float64 `json:"ref_cost_usd"`
 			RefKnown   bool    `json:"ref_cost_known"`
 			Modalities string  `json:"modalities"`
 		}
@@ -455,7 +460,7 @@ func TestCatalogModelsForAPreset(t *testing.T) {
 		Ref      float64
 	}{}
 	for _, m := range out.Models {
-		if m.Endpoint != "chat" || m.Context == 0 || m.InIDR == 0 || !m.ToolCall {
+		if m.Endpoint != "chat" || m.Context == 0 || m.InUSD == 0 || !m.ToolCall {
 			t.Fatalf("row: %+v", m)
 		}
 		got[m.ID] = struct {
@@ -679,12 +684,12 @@ func TestUsageDrillDown(t *testing.T) {
 				Billing  string  `json:"billing"`
 				Requests int     `json:"requests"`
 				InTok    int64   `json:"in_tok"`
-				Cost     float64 `json:"cost_idr"`
+				Cost     float64 `json:"cost_usd"`
 			}
 			Totals struct {
 				Requests int     `json:"requests"`
 				InTok    int64   `json:"in_tok"`
-				Cost     float64 `json:"cost_idr"`
+				Cost     float64 `json:"cost_usd"`
 			}
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
@@ -852,10 +857,10 @@ func TestUsageDrillDownListsLocalModel(t *testing.T) {
 // The secret of a key is named after its provider, so two providers cannot collide, and the built-in one keeps the
 // name it always had.
 func TestKeySecretNamesFollowTheProvider(t *testing.T) {
-	if got := envName("", "babu", "main"); got != "KENARI_KEY_BABU_MAIN" {
-		t.Fatalf("built-in: %s", got)
+	if got := envName("openai", "main"); got != "OPENAI_KEY_MAIN" {
+		t.Fatalf("openai: %s", got)
 	}
-	if got := envName("alt-one", "babu", "main"); got != "ALT_ONE_KEY_BABU_MAIN" {
+	if got := envName("alt-one", "babu-main"); got != "ALT_ONE_KEY_BABU_MAIN" {
 		t.Fatalf("alt: %s", got)
 	}
 }
@@ -871,7 +876,7 @@ func TestCatalogModelsPriceTheClientsOwnMix(t *testing.T) {
 			Mix    struct{ Known bool }
 			Models []struct {
 				ID    string  `json:"id"`
-				Cost  float64 `json:"mix_cost_idr"`
+				Cost  float64 `json:"mix_cost_usd"`
 				Known bool    `json:"mix_cost_known"`
 			}
 		}
@@ -932,13 +937,13 @@ func TestProvidersCanBeManaged(t *testing.T) {
 	if code := post(map[string]any{"action": "remove", "id": "alt"}); code != http.StatusUnprocessableEntity {
 		t.Fatalf("remove with a key: %d", code)
 	}
-	if code := do(t, h, c, http.MethodPost, "/api/keys", map[string]any{"client": "babu", "action": "remove", "name": "x"}).Code; code != http.StatusOK {
+	if code := do(t, h, c, http.MethodPost, "/api/keys", map[string]any{"provider": "alt", "client": "babu", "action": "remove", "name": "x"}).Code; code != http.StatusOK {
 		t.Fatalf("remove key: %d", code)
 	}
 	if code := post(map[string]any{"action": "remove", "id": "alt"}); code != http.StatusOK {
 		t.Fatalf("remove: %d", code)
 	}
-	if len(a.Cfg().Providers) != 0 {
+	if len(a.Cfg().Providers) != 1 || a.Cfg().Providers[0].ID != "kenari" {
 		t.Fatalf("providers left: %+v", a.Cfg().Providers)
 	}
 }

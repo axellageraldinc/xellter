@@ -2,11 +2,9 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"reflect"
@@ -19,6 +17,7 @@ import (
 	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/effort"
+	"github.com/axellageraldinc/xellter/internal/provider"
 	"github.com/axellageraldinc/xellter/internal/proxy"
 	"github.com/axellageraldinc/xellter/internal/route"
 	"github.com/axellageraldinc/xellter/internal/store"
@@ -77,28 +76,54 @@ type App struct {
 
 type dynSource struct{ a *App }
 
-// Fetch builds one source per provider of the active configuration and merges them (ADR 0040). The providers are
-// read on every fetch, so a provider added in the panel is listed at the next refresh.
+type providerCatalogSource struct {
+	ad   provider.Adapter
+	hc   *http.Client
+	conn provider.Conn
+}
+
+func (p providerCatalogSource) Fetch(ctx context.Context) (*catalog.Snapshot, error) {
+	return p.ad.FetchCatalog(ctx, p.hc, p.conn)
+}
+
+func (a *App) providerConn(pc config.Provider) provider.Conn {
+	fx := a.Cfg().Server.USDIDR
+	if snap := a.Cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
+		fx = snap.USDIDR
+	}
+	if fx <= 0 {
+		fx = config.DefaultUSDIDR
+	}
+	return provider.Conn{
+		ID: pc.ID, Type: pc.Type, BaseURL: pc.BaseURL, UserAgent: pc.UserAgent,
+		APIKey: a.Pool.AnySecretFor(pc.ID), AccountKey: a.Pool.AccountKeyFor(pc.ID),
+		Currency: pc.Currency, USDPerUnit: pc.USDPerUnit, USDIDR: fx,
+	}
+}
+
+// Fetch builds one source per provider of the active configuration and merges them.
 func (d dynSource) Fetch(ctx context.Context) (*catalog.Snapshot, error) {
 	hc := &http.Client{Timeout: 30 * time.Second}
 	var named []catalog.Named
 	for _, pc := range d.a.Cfg().ProviderList() {
-		named = append(named, catalog.Named{ID: pc.ID, Src: &catalog.Kenari{BaseURL: pc.BaseURL, UA: pc.UserAgent, HTTP: hc}})
+		named = append(named, catalog.Named{
+			ID:      pc.ID,
+			BareIDs: pc.BareIDs,
+			Src:     providerCatalogSource{ad: provider.Get(pc.Type), hc: hc, conn: d.a.providerConn(pc)},
+		})
 	}
 	return d.a.merge(named).Fetch(ctx)
 }
 
-// merge returns the merging source for the given providers, kept between fetches so that a provider which is
-// down keeps the models of its last good fetch.
 func (a *App) merge(named []catalog.Named) catalog.Source {
 	a.mergeMu.Lock()
 	defer a.mergeMu.Unlock()
 	key := ""
 	for _, n := range named {
-		key += n.ID + ","
+		key += fmt.Sprintf("%s:%t,", n.ID, n.BareIDs)
 	}
 	if a.mergeSrc == nil || a.mergeKey != key {
-		a.mergeSrc, a.mergeKey = catalog.Merge(named[0], named[1:]...), key
+		a.mergeSrc, a.mergeKey = catalog.Merge(named...), key
 	}
 	return a.mergeSrc
 }
@@ -148,8 +173,8 @@ func New(path string, src catalog.Source) (*App, error) {
 	a.loadHealth()
 	a.Cat.OnUpdate(func(s *catalog.Snapshot) {
 		for _, ac := range a.Pool.Accounts() {
-			if ac.Name == upstream.DefaultAccount { // the snapshot's free tier is the built-in provider's
-				ac.SetTopupThreshold(s.Tier.Thresh)
+			if tier, ok := s.HasTier(ac.Provider); ok {
+				ac.SetTopupThreshold(tier.ThreshUSD)
 			}
 		}
 		a.rematchBench(s)
@@ -336,9 +361,8 @@ func (a *App) SetSecret(name, value string) error {
 	return nil
 }
 
-// ProbeKeys asks each key's provider which models the key may use. A request for a model
-// that does not exist is rejected with the key's allow list in the error and is
-// never billed, so this costs nothing. Unrestricted keys clear their list.
+// ProbeKeys runs optional provider-specific key allow-list probing and account
+// balance/quota polling for configured keys.
 func (a *App) ProbeKeys(ctx context.Context) {
 	cfg := a.Cfg()
 	hc := &http.Client{Timeout: 20 * time.Second}
@@ -346,46 +370,30 @@ func (a *App) ProbeKeys(ctx context.Context) {
 		if k.Secret() == "" {
 			continue
 		}
-		if k.ReadOnly() { // read-only account key: used for plan and balance, never for requests
+		pc, ok := cfg.Provider(k.Provider())
+		if !ok {
+			continue
+		}
+		ad := provider.Get(pc.Type)
+		if k.ReadOnly() {
 			a.readAccount(ctx, k)
 			continue
 		}
 		if k.Capability() != "" {
-			// A key dedicated to one service is never probed: the probe asks for a chat model, which
-			// such a key may not call, and a pay-as-you-go key must not be billed for xellter's own
-			// curiosity. It is used for its service only.
 			continue
 		}
-		conn, ok := cfg.Provider(k.Provider())
-		if !ok {
-			continue
+		if prober, ok := ad.(provider.KeyProber); ok {
+			allowed, restricted, err := prober.ProbeKey(ctx, hc, a.providerConn(pc), k.Secret())
+			if err != nil {
+				a.Logf("probe %s: %v", k.Name, err)
+			} else if restricted {
+				k.SetAllowed(allowed)
+				a.Logf("probe %s: restricted to %d models", k.Name, len(allowed))
+			} else {
+				k.SetAllowed(nil)
+			}
 		}
-		body := []byte(`{"model":"xellter-probe","max_tokens":1,"messages":[{"role":"user","content":"."}]}`)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, conn.BaseURL+"/v1/chat/completions", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+k.Secret())
-		req.Header.Set("User-Agent", conn.UserAgent)
-		resp, err := hc.Do(req)
-		if err != nil {
-			a.Logf("probe %s: %v", k.Name, err)
-			continue
-		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			a.Logf("probe %s: key rejected (HTTP %d)", k.Name, resp.StatusCode)
-			continue
-		}
-		if list, ok := upstream.ParseAllowed(raw); ok {
-			k.SetAllowed(list)
-			a.Logf("probe %s: restricted to %d models", k.Name, len(list))
-		} else if resp.StatusCode == 400 || resp.StatusCode == 404 {
-			k.SetAllowed(nil)
-			a.Logf("probe %s: no model restriction", k.Name)
-		}
-		if a.readAccount(ctx, k) {
-			a.Logf("probe %s: unrestricted key, plan %q read from kenari", k.Name, k.Account().Status(a.Cat.Snapshot(), time.Now()).Plan)
-		}
+		a.readAccount(ctx, k)
 	}
 	a.seedPresets()
 	a.Rt.Recompute(time.Now())
@@ -416,80 +424,61 @@ func containsStr(l []string, s string) bool {
 	return false
 }
 
-type quotaResp struct {
-	Plan *struct {
-		Name    string `json:"name"`
-		Windows map[string]struct {
-			BudgetRP    float64 `json:"budget_rp"`
-			UsedRP      float64 `json:"used_rp"`
-			RemainingRP float64 `json:"remaining_rp"`
-			UsedFrac    float64 `json:"used_frac"`
-			ResetsAt    string  `json:"resets_at"`
-		} `json:"windows"`
-	} `json:"plan"`
-}
-
-// readAccount asks kenari for the account's plan quota and balance. Only an
-// unrestricted key may; restricted keys get 403 and are simply not used for this.
+// readAccount polls optional account balance/quota via the provider's AccountPoller.
 func (a *App) readAccount(ctx context.Context, k *upstream.Key) bool {
-	conn, ok := a.Cfg().Provider(k.Provider())
+	pc, ok := a.Cfg().Provider(k.Provider())
 	if !ok {
 		return false
 	}
+	poller, ok := provider.Get(pc.Type).(provider.AccountPoller)
+	if !ok {
+		return false
+	}
+	conn := a.providerConn(pc)
+	if k.ReadOnly() {
+		conn.AccountKey = k.Secret()
+	} else {
+		conn.AccountKey = k.Secret()
+		conn.APIKey = k.Secret()
+	}
 	hc := &http.Client{Timeout: 20 * time.Second}
-	get := func(path string) (int, []byte) {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, conn.BaseURL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+k.Secret())
-		req.Header.Set("User-Agent", conn.UserAgent)
-		resp, err := hc.Do(req)
-		if err != nil {
-			return 0, nil
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return resp.StatusCode, b
+	snap, err := poller.PollAccount(ctx, hc, conn)
+	if err != nil || snap == nil {
+		return false
 	}
 	acct := k.Account()
-	code, raw := get("/v1/account/quota")
-	if code != 200 {
-		if code == 403 && acct.QuotaKey() == k.Name {
-			acct.SetInfo(nil, "") // the key lost its right to read quota
+	now := time.Now()
+	if snap.PlanName != "" {
+		info := &upstream.PlanInfo{
+			Name:    snap.PlanName,
+			Fetched: now,
+			Windows: map[string]upstream.Window{
+				"five_hour": {BudgetUSD: snap.FiveHour.BudgetUSD, UsedUSD: snap.FiveHour.UsedUSD, RemainingUSD: snap.FiveHour.RemainingUSD, UsedFrac: snap.FiveHour.UsedFrac, ResetsAt: snap.FiveHour.ResetsAt},
+				"week":      {BudgetUSD: snap.Week.BudgetUSD, UsedUSD: snap.Week.UsedUSD, RemainingUSD: snap.Week.RemainingUSD, UsedFrac: snap.Week.UsedFrac, ResetsAt: snap.Week.ResetsAt},
+				"month":     {BudgetUSD: snap.Month.BudgetUSD, UsedUSD: snap.Month.UsedUSD, RemainingUSD: snap.Month.RemainingUSD, UsedFrac: snap.Month.UsedFrac, ResetsAt: snap.Month.ResetsAt},
+			},
 		}
-		return false
+		acct.SetInfo(info, k.Name)
 	}
-	var q quotaResp
-	if json.Unmarshal(raw, &q) != nil {
-		return false
-	}
-	info := &upstream.PlanInfo{Fetched: time.Now(), Windows: map[string]upstream.Window{}}
-	if q.Plan != nil {
-		info.Name = q.Plan.Name
-		for name, w := range q.Plan.Windows {
-			t, _ := time.Parse(time.RFC3339, w.ResetsAt)
-			info.Windows[name] = upstream.Window{BudgetRP: w.BudgetRP, UsedRP: w.UsedRP, RemainingRP: w.RemainingRP, UsedFrac: w.UsedFrac, ResetsAt: t}
-		}
-	}
-	acct.SetInfo(info, k.Name)
-	if code, raw := get("/v1/account/balance"); code == 200 {
-		var b struct {
-			Available float64 `json:"available_micro_idr"`
-		}
-		if json.Unmarshal(raw, &b) == nil {
-			now := time.Now()
-			acct.SetBalance(b.Available/1e6, now)
-			a.St.LogBalance(acct.Name, b.Available/1e6, now)
+	if snap.HasBalance {
+		acct.SetBalance(snap.BalanceUSD, now)
+		if a.St != nil {
+			a.St.LogBalance(acct.Name, snap.BalanceUSD, now)
 		}
 	}
 	return true
 }
 
-// syncEvery is how long to wait before the next catalog refresh: the shortest interval any provider asks for.
+// syncEvery is how long to wait before the next catalog refresh.
 func (a *App) syncEvery() time.Duration {
 	min := 0
 	for _, pc := range a.Cfg().ProviderList() {
-		if min == 0 || pc.SyncMinutes < min {
+		if pc.SyncMinutes > 0 && (min == 0 || pc.SyncMinutes < min) {
 			min = pc.SyncMinutes
 		}
+	}
+	if min <= 0 {
+		min = 10
 	}
 	return time.Duration(min) * time.Minute
 }
@@ -679,9 +668,11 @@ func (a *App) Describe() string {
 		n = len(s.Models)
 	}
 	keys, presets := 0, 0
+	for _, p := range c.Providers {
+		keys += len(p.Keys)
+	}
 	for _, cl := range c.Clients {
-		keys += len(cl.Keys)
 		presets += len(cl.Presets)
 	}
-	return fmt.Sprintf("xellter %s: %d clients, %d upstream keys, %d presets, %d catalog models, listening on %s", Version, len(c.Clients), keys, presets, n, c.Server.Listen)
+	return fmt.Sprintf("xellter %s: %d providers, %d clients, %d upstream keys, %d presets, %d catalog models, listening on %s", Version, len(c.Providers), len(c.Clients), keys, presets, n, c.Server.Listen)
 }

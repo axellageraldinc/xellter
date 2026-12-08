@@ -1,12 +1,12 @@
 // Package config loads, validates and persists the xellter configuration.
 //
 // The configuration is one YAML file. Secrets (upstream API keys) are never
-// part of it: upstreams reference an environment variable name instead, and the
-// admin panel can store values in a separate 0600 secrets file.
+// part of it: provider keys reference an environment variable name instead, and
+// the admin panel stores values in a separate 0600 secrets file.
 //
-// The shape is deliberately small. A client has a purpose and any number of
-// presets, each with a name of its own; a preset is a category, a list of models plus one optimization. Every
-// other routing rule is a constant (see docs/rewrite-plan.md).
+// Providers own upstream API keys (shared across all clients by default, or
+// optionally scoped to specific clients). Clients own a purpose and any number
+// of presets. All internal monetary limits and prices are in canonical USD.
 package config
 
 import (
@@ -27,27 +27,43 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// DefaultUSDIDR is the fallback IDR-per-USD rate used for migrating legacy IDR
+// configs and displaying IDR when no live rate has been fetched yet.
+const DefaultUSDIDR = 17500.0
+
 // Config is the whole runtime configuration. JSON tags mirror YAML tags so the
 // admin panel can round-trip it.
 type Config struct {
 	Server Server `yaml:"server" json:"server"`
-	// Kenari holds the connection settings of the built-in provider "kenari" (ADR 0040). Its section keeps its
-	// old name so an existing file loads unchanged.
-	Kenari Kenari `yaml:"kenari" json:"kenari"`
-	// Providers are further upstreams, each with its own id. A key says which provider it belongs to; a model of
-	// one of these is listed as "<id>/<model>" in a pool.
-	Providers []Provider `yaml:"providers,omitempty" json:"providers,omitempty"`
-	Routing   Routing    `yaml:"routing" json:"routing"`
-	Alerts    Alerts     `yaml:"alerts" json:"alerts"`
-	Usage     Usage      `yaml:"usage" json:"usage"`
-	Clients   []Client   `yaml:"clients,omitempty" json:"clients"` // kept in SQLite when a store exists (ADR 0037)
-	// LocalModels are models served from this machine instead of kenari (ADR 0033).
+	// LegacyKenari is accepted only when reading older xellter.yaml files and is
+	// automatically migrated into Providers on Parse. It is never written back.
+	LegacyKenari *LegacyKenari `yaml:"kenari,omitempty" json:"-"`
+	// Providers are the configured upstream providers (each with its own id,
+	// type, connection settings, and upstream API keys).
+	Providers   []Provider   `yaml:"providers,omitempty" json:"providers,omitempty"`
+	Routing     Routing      `yaml:"routing" json:"routing"`
+	Alerts      Alerts       `yaml:"alerts" json:"alerts"`
+	Usage       Usage        `yaml:"usage" json:"usage"`
+	Clients     []Client     `yaml:"clients,omitempty" json:"clients"` // kept in SQLite when a store exists (ADR 0037)
 	LocalModels []LocalModel `yaml:"local_models,omitempty" json:"local_models,omitempty"`
 }
 
+// LegacyKenari decodes the old top-level `kenari:` YAML section for seamless
+// one-time migration into `providers:`.
+type LegacyKenari struct {
+	BaseURL         string  `yaml:"base_url"`
+	SyncMinutes     int     `yaml:"sync_minutes"`
+	UserAgent       string  `yaml:"user_agent"`
+	FirstByteSecs   int     `yaml:"first_byte_timeout_s"`
+	MusicTimeoutSec int     `yaml:"music_timeout_s"`
+	AccountKeyEnv   string  `yaml:"account_key_env"`
+	Currency        string  `yaml:"currency,omitempty"`
+	IDRPerUnit      float64 `yaml:"idr_per_unit,omitempty"`
+}
+
 // LocalModel is a model that runs on this machine behind an OpenAI-compatible
-// HTTP server. It has no key, no price and no kenari account: it is free, and it
-// joins the pool of every preset of its category automatically (ADR 0033).
+// HTTP server. It has no key and no price: it is free, and it joins the pool of
+// every preset of its category automatically (ADR 0033).
 type LocalModel struct {
 	ID       string `yaml:"id" json:"id"`                           // the name a preset lists and the panel shows
 	Category string `yaml:"category" json:"category"`               // audio_transcription or audio_speech
@@ -58,98 +74,104 @@ type LocalModel struct {
 // LocalCategories are the categories a local model can serve.
 var LocalCategories = []string{"audio_transcription", "audio_speech"}
 
-// Server holds listener and storage settings.
+// Server holds listener, storage and display settings.
 type Server struct {
-	Listen         string   `yaml:"listen" json:"listen"`
-	DataDir        string   `yaml:"data_dir" json:"data_dir"`
-	SecretsFile    string   `yaml:"secrets_file" json:"secrets_file"`
-	AdminHosts     []string `yaml:"admin_hosts" json:"admin_hosts"` // Host header values allowed to reach the panel
-	MaxBodyMB      int      `yaml:"max_body_mb" json:"max_body_mb"`
-	LogRetention   int      `yaml:"log_retention_days" json:"log_retention_days"`
-	TrustedProxy   bool     `yaml:"trusted_proxy" json:"trusted_proxy"`       // honour X-Forwarded-Proto/For (tailscale serve, cloudflared)
-	SessionDays    int      `yaml:"session_days" json:"session_days"`         // a panel login lasts this long after its last use
-	SessionMaxDays int      `yaml:"session_max_days" json:"session_max_days"` // ...but never longer than this after sign-in
-	AuthRecord     string   `yaml:"auth_record" json:"auth_record"`           // path to the admin login record
+	Listen          string   `yaml:"listen" json:"listen"`
+	DataDir         string   `yaml:"data_dir" json:"data_dir"`
+	SecretsFile     string   `yaml:"secrets_file" json:"secrets_file"`
+	AdminHosts      []string `yaml:"admin_hosts" json:"admin_hosts"` // Host header values allowed to reach the panel
+	MaxBodyMB       int      `yaml:"max_body_mb" json:"max_body_mb"`
+	LogRetention    int      `yaml:"log_retention_days" json:"log_retention_days"`
+	TrustedProxy    bool     `yaml:"trusted_proxy" json:"trusted_proxy"`                           // honour X-Forwarded-Proto/For
+	SessionDays     int      `yaml:"session_days" json:"session_days"`                             // a panel login lasts this long after its last use
+	SessionMaxDays  int      `yaml:"session_max_days" json:"session_max_days"`                     // ...but never longer than this after sign-in
+	AuthRecord      string   `yaml:"auth_record" json:"auth_record"`                               // path to the admin login record
+	DisplayCurrency string   `yaml:"display_currency,omitempty" json:"display_currency,omitempty"` // "USD" (default) or "IDR"
+	USDIDR          float64  `yaml:"usd_idr,omitempty" json:"usd_idr,omitempty"`                   // fallback IDR per 1 USD (default 17500)
 }
 
-// Kenari describes the upstream gateway and how often its catalog is synced.
-type Kenari struct {
-	BaseURL         string `yaml:"base_url" json:"base_url"`
-	SyncMinutes     int    `yaml:"sync_minutes" json:"sync_minutes"`
-	UserAgent       string `yaml:"user_agent" json:"user_agent"`
-	FirstByteSecs   int    `yaml:"first_byte_timeout_s" json:"first_byte_timeout_s"`
-	MusicTimeoutSec int    `yaml:"music_timeout_s" json:"music_timeout_s"`
-	// AccountKeyEnv names the secret holding an optional full-access key of the
-	// kenari account. It is only used to read plan quota and balance, never to serve requests.
-	AccountKeyEnv string `yaml:"account_key_env" json:"account_key_env"`
-	// Currency is what this provider prices its models in: "" or "IDR" (the default), "USD", or any code with an
-	// idr_per_unit. xellter converts every cost to rupiah with it, so a preset's daily cap (ADR 0043) is in one unit.
-	Currency string `yaml:"currency,omitempty" json:"currency,omitempty"`
-	// IDRPerUnit is the estimated exchange rate: rupiah for one unit of Currency. Optional for USD, where the
-	// catalog's own rate is used when this is empty. Required for any other non-IDR currency.
-	IDRPerUnit float64 `yaml:"idr_per_unit,omitempty" json:"idr_per_unit,omitempty"`
-}
+// ProviderTypes are the wire-protocol adapters xellter supports.
+var ProviderTypes = []string{"openai", "openrouter", "anthropic", "gemini", "typesafe", "kenari"}
 
-// IDRRate is how many rupiah one unit of the provider's currency is worth, or ok=false when it cannot be known.
-// usdIDR is the catalog's own USD rate (0 when unknown); it is the fallback for USD only.
-func (k Kenari) IDRRate(usdIDR float64) (rate float64, ok bool) {
-	cur := strings.ToUpper(strings.TrimSpace(k.Currency))
-	switch {
-	case cur == "" || cur == "IDR":
-		return 1, true
-	case k.IDRPerUnit > 0:
-		return k.IDRPerUnit, true
-	case cur == "USD" && usdIDR > 0:
-		return usdIDR, true
+// DefaultBaseURL returns the standard base URL for a provider type.
+func DefaultBaseURL(typ string) string {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "openai":
+		return "https://api.openai.com"
+	case "openrouter":
+		return "https://openrouter.ai/api"
+	case "anthropic":
+		return "https://api.anthropic.com"
+	case "gemini":
+		return "https://generativelanguage.googleapis.com"
+	case "typesafe":
+		return "https://api.typesafe.ai"
+	case "kenari":
+		return "https://kenari.id"
+	default:
+		return "https://api.openai.com"
 	}
-	return 0, false
 }
 
-// DefaultProvider is the id of the provider every key and model belongs to unless it says otherwise. It is the one
-// configured by the `kenari:` section, so a file written before providers existed keeps its meaning (ADR 0040).
-const DefaultProvider = "kenari"
-
-// ProviderTypes are the wire protocols xellter can speak to an upstream. A provider of the "kenari" type speaks
-// kenari's API (OpenAI-compatible calls plus its catalog, plan and account endpoints); it may point anywhere.
-var ProviderTypes = []string{"kenari"}
-
-// Provider is an upstream besides the built-in one. The connection settings are the same as `kenari:`.
-type Provider struct {
-	ID     string `yaml:"id" json:"id"`
-	Type   string `yaml:"type,omitempty" json:"type,omitempty"` // "" = kenari
-	Kenari `yaml:",inline"`
+// ProviderKey is one upstream API key owned by a Provider.
+// When Clients is empty, the key is shared across all clients. Setting Clients
+// restricts it to only those named clients (e.g. per-app scoped keys).
+type ProviderKey struct {
+	Name       string   `yaml:"name" json:"name"`
+	KeyEnv     string   `yaml:"key_env" json:"key_env"`
+	Capability string   `yaml:"capability,omitempty" json:"capability,omitempty"` // "" (model key) | search
+	Clients    []string `yaml:"clients,omitempty" json:"clients,omitempty"`       // empty = shared across all clients
 }
 
-// ProviderConn is what the data plane needs to reach one provider.
-type ProviderConn struct {
-	ID, Type string
-	Kenari
-}
-
-// Provider returns the connection settings of a provider id ("" is the default one).
-func (c *Config) Provider(id string) (ProviderConn, bool) {
-	if id == "" || id == DefaultProvider {
-		return ProviderConn{ID: DefaultProvider, Type: "kenari", Kenari: c.Kenari}, true
+// AllowsClient reports whether k may be used on behalf of clientName.
+func (k ProviderKey) AllowsClient(clientName string) bool {
+	if len(k.Clients) == 0 {
+		return true
 	}
-	for _, p := range c.Providers {
-		if p.ID == id {
-			t := p.Type
-			if t == "" {
-				t = "kenari"
-			}
-			return ProviderConn{ID: p.ID, Type: t, Kenari: p.Kenari}, true
+	for _, c := range k.Clients {
+		if c == clientName {
+			return true
 		}
 	}
-	return ProviderConn{}, false
+	return false
 }
 
-// ProviderList returns every provider, the default one first.
-func (c *Config) ProviderList() []ProviderConn {
-	out := []ProviderConn{{ID: DefaultProvider, Type: "kenari", Kenari: c.Kenari}}
+// Provider is one configured upstream provider.
+type Provider struct {
+	ID              string `yaml:"id" json:"id"`
+	Type            string `yaml:"type" json:"type"` // openai | openrouter | anthropic | gemini | typesafe | kenari
+	BaseURL         string `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	SyncMinutes     int    `yaml:"sync_minutes,omitempty" json:"sync_minutes,omitempty"`
+	UserAgent       string `yaml:"user_agent,omitempty" json:"user_agent,omitempty"`
+	FirstByteSecs   int    `yaml:"first_byte_timeout_s,omitempty" json:"first_byte_timeout_s,omitempty"`
+	MusicTimeoutSec int    `yaml:"music_timeout_s,omitempty" json:"music_timeout_s,omitempty"`
+	// AccountKeyEnv names an optional read-only account key for providers that
+	// expose account quota/balance endpoints (e.g. kenari, openrouter).
+	AccountKeyEnv string `yaml:"account_key_env,omitempty" json:"account_key_env,omitempty"`
+	// Currency overrides the provider's native pricing currency ("" = adapter default).
+	Currency string `yaml:"currency,omitempty" json:"currency,omitempty"`
+	// USDPerUnit optionally overrides the USD conversion rate for 1 unit of Currency.
+	USDPerUnit float64 `yaml:"usd_per_unit,omitempty" json:"usd_per_unit,omitempty"`
+	// BareIDs keeps this provider's model IDs unqualified (used when migrating a
+	// legacy top-level kenari: config so existing preset pools keep resolving).
+	BareIDs bool          `yaml:"bare_ids,omitempty" json:"bare_ids,omitempty"`
+	Keys    []ProviderKey `yaml:"keys,omitempty" json:"keys,omitempty"`
+}
+
+// Provider returns the configured provider with the given id.
+func (c *Config) Provider(id string) (Provider, bool) {
 	for _, p := range c.Providers {
-		pc, _ := c.Provider(p.ID)
-		out = append(out, pc)
+		if p.ID == id {
+			return p, true
+		}
 	}
+	return Provider{}, false
+}
+
+// ProviderList returns a copy of all configured providers.
+func (c *Config) ProviderList() []Provider {
+	out := make([]Provider, len(c.Providers))
+	copy(out, c.Providers)
 	return out
 }
 
@@ -157,24 +179,23 @@ func (c *Config) ProviderList() []ProviderConn {
 type Alerts struct {
 	// SpikeFactor: a client alerts when its last hour cost this many times its usual hour. 0 switches it off.
 	SpikeFactor float64 `yaml:"spend_spike_factor" json:"spend_spike_factor"`
-	// SpikeMinIDR is the least an hour must cost, in rupiah at list price, to alert at all.
-	SpikeMinIDR float64 `yaml:"spend_spike_min_idr" json:"spend_spike_min_idr"`
+	// SpikeMinUSD is the least an hour must cost, in USD at list price, to alert at all.
+	SpikeMinUSD float64 `yaml:"spend_spike_min_usd" json:"spend_spike_min_usd"`
+	// LegacySpikeMinIDR migrates old configs on load and is never written back.
+	LegacySpikeMinIDR float64 `yaml:"spend_spike_min_idr,omitempty" json:"-"`
 	// WebhookURL receives a JSON POST for each new alert. Empty: the panel shows it and nothing is sent.
 	WebhookURL string `yaml:"webhook_url,omitempty" json:"webhook_url,omitempty"`
 }
 
 // Usage holds what the Usage page compares real spending with.
 type Usage struct {
-	// CompareModels are the catalog models the "estimated saved cost" card shows first. Each one answers: what
-	// would this traffic have cost on that model, without RTK? The owner can compare any other model on the page.
 	CompareModels []string `yaml:"compare_models" json:"compare_models"`
 }
 
-// DefaultCompareModels are the popular models the Usage page compares against until the config says otherwise.
-var DefaultCompareModels = []string{"claude-sonnet-5-5", "deepseek-v4-1-flash", "minimax-m3-1-flash"}
+// DefaultCompareModels are generic baseline models used when none are configured.
+var DefaultCompareModels = []string{"gpt-4o", "claude-sonnet-4-5", "deepseek-chat"}
 
-// Routing is the small set of knobs that survived the rewrite. Everything a
-// preset or a model decides is not here.
+// Routing is the small set of routing/health knobs.
 type Routing struct {
 	RankRefreshMinutes int `yaml:"rank_refresh_minutes" json:"rank_refresh_minutes"` // 0 = never refresh on a timer
 	TopModels          int `yaml:"top_models" json:"top_models"`                     // how many models a preset routes against
@@ -183,117 +204,82 @@ type Routing struct {
 	EvictCooldownMin   int `yaml:"evict_cooldown_minutes" json:"evict_cooldown_minutes"`
 	AvoidSunsetDays    int `yaml:"avoid_sunset_days" json:"avoid_sunset_days"`
 
-	// Speed and reliability (ADR 0029). A model that answers too slowly or fails too often is taken out of
-	// the preset that saw it, for a while, and measured again when it comes back.
 	FirstTokenSecs   int `yaml:"first_token_timeout_s" json:"first_token_timeout_s"` // 0 = default, -1 = off
-	SlowTTFTSecs     int `yaml:"slow_first_token_s" json:"slow_first_token_s"`       // median first token above this takes a model out
-	FailPercent      int `yaml:"fail_percent" json:"fail_percent"`                   // failed requests, in percent, that take a model out
-	HealthMinReqs    int `yaml:"health_min_requests" json:"health_min_requests"`     // requests needed before a model is judged
-	HealthWindowMin  int `yaml:"health_window_minutes" json:"health_window_minutes"` // how far back a model's slow/unreliable record looks (ADR 0046); independent of evict_window_minutes
-	QuarantineMin    int `yaml:"quarantine_minutes" json:"quarantine_minutes"`       // first time out; doubles each time it comes back and fails again
-	RepinFirstTokenS int `yaml:"repin_first_token_s" json:"repin_first_token_s"`     // a pinned model this slow twice in three requests loses the session
+	SlowTTFTSecs     int `yaml:"slow_first_token_s" json:"slow_first_token_s"`
+	FailPercent      int `yaml:"fail_percent" json:"fail_percent"`
+	HealthMinReqs    int `yaml:"health_min_requests" json:"health_min_requests"`
+	HealthWindowMin  int `yaml:"health_window_minutes" json:"health_window_minutes"`
+	QuarantineMin    int `yaml:"quarantine_minutes" json:"quarantine_minutes"`
+	RepinFirstTokenS int `yaml:"repin_first_token_s" json:"repin_first_token_s"`
 
-	// Retries is how many extra times a retriable failure is tried again on the same model and key before
-	// the next model is tried. 0 (the default) means no retry: the first failure moves on at once.
 	Retries int `yaml:"retries" json:"retries"`
 }
 
-// Upstream is one kenari API key of a client. Only a name and the secret
-// name are configurable: xellter detects the account, the plan and the limits
-// by itself (ADR 0012).
-//
-// A key may declare a Capability: a service of kenari that is not a model
-// ("search" for the X search endpoint). Such a key is never probed and never
-// serves a model call; it serves its own endpoint only. That is what keeps a
-// pay-as-you-go search key from being drained by xellter's own probing.
+// Upstream is the legacy per-client key shape, kept only to auto-migrate older
+// configs and SQLite client records into Provider.Keys.
 type Upstream struct {
 	Name       string `yaml:"name" json:"name"`
 	KeyEnv     string `yaml:"key_env" json:"key_env"`
-	Capability string `yaml:"capability" json:"capability,omitempty"` // "" (a model key) | search
-	// Provider is the upstream the key belongs to. Empty means the built-in one ("kenari"), so a key written
-	// before providers existed keeps working (ADR 0040).
-	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
-}
-
-// ProviderID is the provider the key belongs to.
-func (u Upstream) ProviderID() string {
-	if u.Provider == "" {
-		return DefaultProvider
-	}
-	return u.Provider
+	Capability string `yaml:"capability,omitempty" json:"capability,omitempty"`
+	Provider   string `yaml:"provider,omitempty" json:"provider,omitempty"`
 }
 
 // Client is an app that calls xellter (a chat app, an editor, ...). It has one
-// xellter API key (stored only as a hash), its own kenari keys, one purpose that
-// decides how its text presets are scored, and any number of presets, each with a name of its own (ADR 0045).
+// xellter API key (stored only as a hash), one purpose that decides how its text
+// presets are scored, and any number of presets (ADR 0045).
+// Upstream API keys live under Providers.
 type Client struct {
-	Name    string            `yaml:"name" json:"name"`
-	Enabled bool              `yaml:"enabled" json:"enabled"`
-	Purpose string            `yaml:"purpose" json:"purpose"` // general | coding | agentic | vision | bulk
-	KeyHash string            `yaml:"key_hash" json:"key_hash"`
-	KeyHint string            `yaml:"key_hint" json:"key_hint"`
-	Keys    []Upstream        `yaml:"keys" json:"keys"`       // kenari API keys of this client
-	Presets map[string]Preset `yaml:"presets" json:"presets"` // preset name (unique inside the client; any number per category) -> preset
-	Note    string            `yaml:"note" json:"note"`
+	Name    string `yaml:"name" json:"name"`
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	Purpose string `yaml:"purpose" json:"purpose"` // general | coding | agentic | vision | bulk
+	KeyHash string `yaml:"key_hash" json:"key_hash"`
+	KeyHint string `yaml:"key_hint" json:"key_hint"`
+	// LegacyKeys decodes old client-owned keys for automatic migration into Provider.Keys.
+	LegacyKeys []Upstream        `yaml:"keys,omitempty" json:"keys,omitempty"`
+	Presets    map[string]Preset `yaml:"presets" json:"presets"`
+	Note       string            `yaml:"note" json:"note"`
 }
 
 // Preset is a virtual model exposed to clients: a chosen pool of real models
-// plus the rule that orders them. The name is the owner's own (ADR 0021): it is
-// the model name the client asks for, so it must be unique inside a client. The
-// category says what kind of model it serves; a client may hold any number of
-// presets of one category as long as their names differ (ADR 0045).
+// plus the rule that orders them.
 type Preset struct {
-	Category     string   `yaml:"category" json:"category"`         // chat | images | videos | audio_speech | audio_transcription | music | systemone | embeddings
+	Category     string   `yaml:"category" json:"category"`         // chat | images | videos | audio_speech | audio_transcription | music | systemone | embeddings | rerank
 	Optimization string   `yaml:"optimization" json:"optimization"` // cheapest | balanced | best_quality | fastest
-	Models       []string `yaml:"models" json:"models"`             // the pool, chosen in the panel
-	// Excluded are free or discounted models the owner unticked: xellter does not add them to this preset
-	// on its own. The list is kept across catalog syncs, and across a promo that ends and comes back (ADR 0035).
-	Excluded []string `yaml:"excluded,omitempty" json:"excluded,omitempty"`
-	// Sticky says whether a session keeps one model for its whole life. A preset
-	// that never said anything sticks, as it always did (ADR 0025).
-	Sticky *bool `yaml:"sticky,omitempty" json:"sticky,omitempty"`
-	// AutoAdd says whether free and discounted models join this preset's pool on their own (ADR 0019, 0049). A
-	// preset that never said anything adds them, as it always did.
-	AutoAdd *bool `yaml:"auto_add,omitempty" json:"auto_add,omitempty"`
-	// DailyCapIDR is the most this preset may spend in one day, in rupiah (ADR 0043). 0 is no limit, which is what
-	// every preset that never said anything has. Once the day's cost reaches it the preset answers 429 until midnight.
-	DailyCapIDR float64 `yaml:"daily_cap_idr,omitempty" json:"daily_cap_idr,omitempty"`
+	Models       []string `yaml:"models" json:"models"`
+	Excluded     []string `yaml:"excluded,omitempty" json:"excluded,omitempty"`
+	Sticky       *bool    `yaml:"sticky,omitempty" json:"sticky,omitempty"`
+	AutoAdd      *bool    `yaml:"auto_add,omitempty" json:"auto_add,omitempty"`
+	// DailyCapUSD is the most this preset may spend in one day, in USD (ADR 0043). 0 = no limit.
+	DailyCapUSD float64 `yaml:"daily_cap_usd,omitempty" json:"daily_cap_usd,omitempty"`
+	// LegacyDailyCapIDR migrates old configs on load and is never written back.
+	LegacyDailyCapIDR float64 `yaml:"daily_cap_idr,omitempty" json:"daily_cap_idr,omitempty"`
 }
 
-// IsSticky reports whether the preset keeps one model for the whole session.
-// A preset that does not say sticks: that is how it behaved before the toggle
-// existed (ADR 0025).
+// IsSticky reports whether the preset keeps one model for the whole session (ADR 0025).
 func (p Preset) IsSticky() bool { return p.Sticky == nil || *p.Sticky }
 
-// IsAutoAdd reports whether free and discounted models are added to the pool on their own. A preset that does not
-// say adds them: that is how it behaved before the toggle existed (ADR 0049).
+// IsAutoAdd reports whether free and discounted models join the pool automatically (ADR 0049).
 func (p Preset) IsAutoAdd() bool { return p.AutoAdd == nil || *p.AutoAdd }
 
-// VoicePreset is the name of the chat preset an app asks for on a spoken turn (ADR 0038). The panel offers it as its own
-// entry, "Voice Conversation", with this name fixed, so it is never confused with the ordinary text preset.
+// VoicePreset is the name of the chat preset an app asks for on a spoken turn (ADR 0038).
 const VoicePreset = "voice-conversation"
 
 // Categories are the endpoint kinds a preset can serve, in display order.
-var Categories = []string{"chat", "images", "videos", "audio_speech", "audio_transcription", "music", "systemone", "embeddings"}
+var Categories = []string{"chat", "images", "videos", "audio_speech", "audio_transcription", "music", "systemone", "embeddings", "rerank"}
 
-// KeyCapabilities are the kenari services a key may be dedicated to. A key with
-// a capability serves that service only; it is never probed and never used for
-// a model call.
+// KeyCapabilities are optional non-model capabilities a provider key may be dedicated to.
 var KeyCapabilities = []string{"search"}
 
-// PresetName is the name xellter suggests for a new preset of a category. It
-// is a suggestion, not a rule: the owner may name a preset anything (ADR 0021).
+// PresetName suggests a default name for a new preset of a category.
 func PresetName(category string) string {
 	return map[string]string{
 		"chat": "text", "images": "image", "videos": "video", "audio_speech": "tts",
-		"audio_transcription": "stt", "music": "music", "systemone": "systemone", "embeddings": "embedding",
+		"audio_transcription": "stt", "music": "music", "systemone": "systemone",
+		"embeddings": "embedding", "rerank": "rerank",
 	}[category]
 }
 
-// CategoryOfPreset is the category of the old fixed preset names. It is used to
-// fill the category of a config written before presets could be renamed, and
-// to recognise those names in the migration; a new preset states its category
-// instead.
+// CategoryOfPreset maps the old fixed preset names to their category.
 func CategoryOfPreset(name string) string {
 	for _, c := range Categories {
 		if PresetName(c) == name {
@@ -306,22 +292,20 @@ func CategoryOfPreset(name string) string {
 // Purposes are the client purposes that change how a text preset is scored.
 var Purposes = []string{"general", "coding", "agentic", "vision", "bulk"}
 
-// Optimizations are the three preset rules.
+// Optimizations are the preset ranking rules.
 var Optimizations = []string{"cheapest", "balanced", "best_quality", "fastest"}
 
-// Default returns the built-in configuration (no upstreams, no clients).
+// Default returns the built-in configuration (no providers, no clients).
 func Default() *Config {
 	return &Config{
 		Server: Server{
 			Listen: "127.0.0.1:8480", DataDir: "data", MaxBodyMB: 64, LogRetention: 30,
 			TrustedProxy: true, SessionDays: 7, SessionMaxDays: 30,
-			AdminHosts: []string{"localhost", "127.0.0.1"},
+			AdminHosts:      []string{"localhost", "127.0.0.1"},
+			DisplayCurrency: "USD",
+			USDIDR:          DefaultUSDIDR,
 		},
-		Kenari: Kenari{
-			BaseURL: "https://kenari.id", SyncMinutes: 10, UserAgent: "xellter/1.0",
-			FirstByteSecs: 60, MusicTimeoutSec: 900, AccountKeyEnv: "KENARI_ACCOUNT_KEY",
-		},
-		Alerts: Alerts{SpikeFactor: 4, SpikeMinIDR: 50000},
+		Alerts: Alerts{SpikeFactor: 4, SpikeMinUSD: 3.0},
 		Usage:  Usage{CompareModels: append([]string(nil), DefaultCompareModels...)},
 		Routing: Routing{
 			RankRefreshMinutes: 5, TopModels: 10, EvictErrors: 3, EvictWindowMin: 60,
@@ -331,8 +315,7 @@ func Default() *Config {
 	}
 }
 
-// DefaultPreset is the preset a new client gets for a category: an empty pool
-// and Balanced, so the owner only has to pick models.
+// DefaultPreset is the preset a new client gets for a category.
 func DefaultPreset(category string) Preset {
 	return Preset{Category: category, Optimization: "balanced", Models: []string{}}
 }
@@ -353,16 +336,12 @@ func Parse(data []byte) (*Config, error) {
 	return c, nil
 }
 
-// Normalize fills defaults and validates a config built outside Parse (for
-// example decoded from the admin panel's JSON).
+// Normalize fills defaults, migrates legacy fields, and validates c.
 func Normalize(c *Config) error {
 	c.fillDefaults()
 	return c.Validate()
 }
 
-// checkRetired rejects configuration that still asks for something xellter no
-// longer does. Unknown keys are otherwise ignored, so a retired knob would look
-// like it still works; here it is an error that names the reason.
 func checkRetired(data []byte) error {
 	var probe struct {
 		Rules      any `yaml:"rules"`
@@ -380,7 +359,7 @@ func checkRetired(data []byte) error {
 		} `yaml:"clients"`
 	}
 	if err := yaml.Unmarshal(data, &probe); err != nil {
-		return nil // the real decode reports the syntax error with a better message
+		return nil
 	}
 	for key, val := range map[string]any{
 		"rules": probe.Rules, "resilience": probe.Resilience, "rtk": probe.RTK, "benchmarks": probe.Benchmarks,
@@ -428,52 +407,90 @@ func (c *Config) fillDefaults() {
 		c.Server.SessionMaxDays = d.Server.SessionMaxDays
 	}
 	if c.Server.SessionMaxDays < c.Server.SessionDays {
-		c.Server.SessionMaxDays = c.Server.SessionDays // the cap can never cut a window short
+		c.Server.SessionMaxDays = c.Server.SessionDays
 	}
-	if c.Kenari.BaseURL == "" {
-		c.Kenari.BaseURL = d.Kenari.BaseURL
+	c.Server.DisplayCurrency = strings.ToUpper(strings.TrimSpace(c.Server.DisplayCurrency))
+	if c.Server.DisplayCurrency == "" {
+		c.Server.DisplayCurrency = "USD"
 	}
-	c.Kenari.BaseURL = strings.TrimRight(c.Kenari.BaseURL, "/")
-	if c.Kenari.SyncMinutes <= 0 {
-		c.Kenari.SyncMinutes = d.Kenari.SyncMinutes
+	if c.Server.USDIDR <= 0 {
+		c.Server.USDIDR = DefaultUSDIDR
 	}
-	if c.Kenari.UserAgent == "" {
-		c.Kenari.UserAgent = d.Kenari.UserAgent
+
+	// Auto-migrate legacy top-level `kenari:` block into Providers.
+	if c.LegacyKenari != nil {
+		hasKenari := false
+		for _, p := range c.Providers {
+			if p.ID == "kenari" {
+				hasKenari = true
+				break
+			}
+		}
+		if !hasKenari {
+			lk := c.LegacyKenari
+			p := Provider{
+				ID:              "kenari",
+				Type:            "kenari",
+				BaseURL:         lk.BaseURL,
+				SyncMinutes:     lk.SyncMinutes,
+				UserAgent:       lk.UserAgent,
+				FirstByteSecs:   lk.FirstByteSecs,
+				MusicTimeoutSec: lk.MusicTimeoutSec,
+				AccountKeyEnv:   lk.AccountKeyEnv,
+				Currency:        lk.Currency,
+				BareIDs:         true,
+			}
+			c.Providers = append([]Provider{p}, c.Providers...)
+		}
+		c.LegacyKenari = nil
 	}
-	if c.Kenari.FirstByteSecs <= 0 {
-		c.Kenari.FirstByteSecs = d.Kenari.FirstByteSecs
+
+	// Auto-migrate legacy alert threshold from IDR -> USD.
+	if c.Alerts.LegacySpikeMinIDR > 0 {
+		if c.Alerts.SpikeMinUSD == 0 || c.Alerts.SpikeMinUSD == d.Alerts.SpikeMinUSD {
+			c.Alerts.SpikeMinUSD = math.Round((c.Alerts.LegacySpikeMinIDR/c.Server.USDIDR)*100) / 100
+		}
+		c.Alerts.LegacySpikeMinIDR = 0
 	}
-	if c.Kenari.MusicTimeoutSec <= 0 {
-		c.Kenari.MusicTimeoutSec = d.Kenari.MusicTimeoutSec
-	}
-	if c.Kenari.AccountKeyEnv == "" {
-		c.Kenari.AccountKeyEnv = d.Kenari.AccountKeyEnv
-	}
-	if c.Alerts == (Alerts{}) { // a file without the section gets the defaults; to switch it off set the factor to a negative number
+	if c.Alerts == (Alerts{}) {
 		c.Alerts = d.Alerts
 	}
 	if len(c.Usage.CompareModels) == 0 {
 		c.Usage.CompareModels = append([]string(nil), d.Usage.CompareModels...)
 	}
+
+	// Normalize providers.
 	for i := range c.Providers {
 		p := &c.Providers[i]
+		p.Type = strings.ToLower(strings.TrimSpace(p.Type))
 		if p.Type == "" {
-			p.Type = "kenari"
+			if p.ID == "kenari" {
+				p.Type = "kenari"
+			} else {
+				p.Type = "openai"
+			}
+		}
+		if p.BaseURL == "" {
+			p.BaseURL = DefaultBaseURL(p.Type)
 		}
 		p.BaseURL = strings.TrimRight(p.BaseURL, "/")
 		if p.SyncMinutes <= 0 {
-			p.SyncMinutes = d.Kenari.SyncMinutes
+			p.SyncMinutes = 10
 		}
 		if p.UserAgent == "" {
-			p.UserAgent = d.Kenari.UserAgent
+			p.UserAgent = "xellter/1.0"
 		}
 		if p.FirstByteSecs <= 0 {
-			p.FirstByteSecs = d.Kenari.FirstByteSecs
+			p.FirstByteSecs = 60
 		}
 		if p.MusicTimeoutSec <= 0 {
-			p.MusicTimeoutSec = d.Kenari.MusicTimeoutSec
+			p.MusicTimeoutSec = 900
 		}
 	}
+
+	// Auto-migrate any legacy client-owned keys into their Provider.Keys (scoped to that client).
+	c.migrateLegacyClientKeys()
+
 	r := &c.Routing
 	if r.TopModels <= 0 {
 		r.TopModels = d.Routing.TopModels
@@ -526,9 +543,84 @@ func (c *Config) fillDefaults() {
 			if p.Models == nil {
 				p.Models = []string{}
 			}
+			if p.DailyCapUSD == 0 && p.LegacyDailyCapIDR > 0 {
+				p.DailyCapUSD = math.Round((p.LegacyDailyCapIDR/c.Server.USDIDR)*100) / 100
+				p.LegacyDailyCapIDR = 0
+			}
 			cl.Presets[name] = p
 		}
 	}
+}
+
+func (c *Config) migrateLegacyClientKeys() bool {
+	var moved bool
+	for i := range c.Clients {
+		cl := &c.Clients[i]
+		if len(cl.LegacyKeys) == 0 {
+			continue
+		}
+		for _, lk := range cl.LegacyKeys {
+			pid := lk.Provider
+			if pid == "" {
+				if len(c.Providers) > 0 {
+					pid = c.Providers[0].ID
+				} else {
+					pid = "kenari"
+				}
+			}
+			pIdx := -1
+			for j := range c.Providers {
+				if c.Providers[j].ID == pid {
+					pIdx = j
+					break
+				}
+			}
+			if pIdx < 0 {
+				typ := "openai"
+				if pid == "kenari" {
+					typ = "kenari"
+				}
+				c.Providers = append(c.Providers, Provider{
+					ID: pid, Type: typ, BaseURL: DefaultBaseURL(typ),
+					SyncMinutes: 10, UserAgent: "xellter/1.0", FirstByteSecs: 60, MusicTimeoutSec: 900,
+					BareIDs: pid == "kenari",
+				})
+				pIdx = len(c.Providers) - 1
+			}
+			// Deduplicate by KeyEnv inside the provider; if already present, add client to its scope.
+			existing := -1
+			for j, pk := range c.Providers[pIdx].Keys {
+				if pk.KeyEnv == lk.KeyEnv {
+					existing = j
+					break
+				}
+			}
+			if existing >= 0 {
+				pk := &c.Providers[pIdx].Keys[existing]
+				if len(pk.Clients) > 0 && !contains(pk.Clients, cl.Name) {
+					pk.Clients = append(pk.Clients, cl.Name)
+				}
+			} else {
+				name := lk.Name
+				// Ensure unique name within provider.
+				for _, pk := range c.Providers[pIdx].Keys {
+					if pk.Name == name {
+						name = cl.Name + "-" + name
+						break
+					}
+				}
+				c.Providers[pIdx].Keys = append(c.Providers[pIdx].Keys, ProviderKey{
+					Name:       name,
+					KeyEnv:     lk.KeyEnv,
+					Capability: lk.Capability,
+					Clients:    []string{cl.Name},
+				})
+			}
+			moved = true
+		}
+		cl.LegacyKeys = nil
+	}
+	return moved
 }
 
 var (
@@ -544,6 +636,9 @@ func (c *Config) Validate() error {
 	bad := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
 	if !strings.Contains(c.Server.Listen, ":") {
 		bad("server.listen must be host:port")
+	}
+	if cur := c.Server.DisplayCurrency; cur != "" && cur != "USD" && cur != "IDR" {
+		bad("server.display_currency must be USD or IDR")
 	}
 	lseen := map[string]bool{}
 	for i, lm := range c.LocalModels {
@@ -561,7 +656,8 @@ func (c *Config) Validate() error {
 			bad("local model %q: base_url must be an http(s) URL", lm.ID)
 		}
 	}
-	cseen, envSeen := map[string]bool{}, map[string]string{}
+
+	cseen := map[string]bool{}
 	for i, cl := range c.Clients {
 		if !nameRe.MatchString(cl.Name) {
 			bad("clients[%d].name is invalid", i)
@@ -573,42 +669,19 @@ func (c *Config) Validate() error {
 		if cl.KeyHash != "" && !hashRe.MatchString(cl.KeyHash) {
 			bad("client %q: key_hash must be sha256 hex", cl.Name)
 		}
-		// An empty purpose is the general one: a client created before the field existed must keep working.
 		if cl.Purpose != "" && !contains(Purposes, cl.Purpose) {
 			bad("client %q: purpose must be one of %v", cl.Name, Purposes)
-		}
-		kseen := map[string]bool{}
-		for _, u := range cl.Keys {
-			if !nameRe.MatchString(u.Name) {
-				bad("client %q: key name %q is invalid (letters, digits, dot, dash, underscore)", cl.Name, u.Name)
-			}
-			if kseen[u.Name] {
-				bad("client %q: duplicate key %q", cl.Name, u.Name)
-			}
-			kseen[u.Name] = true
-			if !envRe.MatchString(u.KeyEnv) {
-				bad("client %q key %q: secret name must look like KENARI_KEY_X (upper case letters, digits, underscore)", cl.Name, u.Name)
-			}
-			if other, dup := envSeen[u.KeyEnv]; dup {
-				bad("secret name %s is used by both %s and %s/%s", u.KeyEnv, other, cl.Name, u.Name)
-			}
-			envSeen[u.KeyEnv] = cl.Name + "/" + u.Name
-			if u.Capability != "" && !contains(KeyCapabilities, u.Capability) {
-				bad("client %q key %q: capability must be one of %v", cl.Name, u.Name, KeyCapabilities)
-			}
 		}
 		for name, p := range cl.Presets {
 			where := "client " + cl.Name + " preset " + name
 			if !nameRe.MatchString(name) {
 				bad("%s: invalid name", where)
 			}
-			if p.DailyCapIDR < 0 || math.IsNaN(p.DailyCapIDR) || math.IsInf(p.DailyCapIDR, 0) {
-				bad("%s: daily_cap_idr must be 0 (no limit) or a positive number of rupiah", where)
+			if p.DailyCapUSD < 0 || math.IsNaN(p.DailyCapUSD) || math.IsInf(p.DailyCapUSD, 0) {
+				bad("%s: daily_cap_usd must be 0 (no limit) or a positive USD amount", where)
 			}
 			category := p.Category
 			if category == "" {
-				// A preset written before presets could be renamed still carries the fixed name; that
-				// name is its category. A new preset must state its category.
 				category = CategoryOfPreset(name)
 				if category == "" {
 					bad("%s: no category; state one of %v", where, Categories)
@@ -619,8 +692,6 @@ func (c *Config) Validate() error {
 				bad("%s: category must be one of %v", where, Categories)
 				continue
 			}
-			// The old fixed names keep their meaning, so a preset called "text" is a text
-			// preset. Any other name is the owner's own and states its category.
 			if legacy := CategoryOfPreset(name); legacy != "" && legacy != category {
 				bad("%s: %q is a %s preset; pick another name for a %s preset", where, name, legacy, category)
 				continue
@@ -646,6 +717,7 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+
 	if c.Alerts.WebhookURL != "" && !strings.HasPrefix(c.Alerts.WebhookURL, "http://") && !strings.HasPrefix(c.Alerts.WebhookURL, "https://") {
 		bad("alerts.webhook_url must start with http:// or https://")
 	}
@@ -659,26 +731,16 @@ func (c *Config) Validate() error {
 		}
 		cmpSeen[m] = true
 	}
-	curCheck := func(id string, k Kenari) {
-		cur := strings.ToUpper(strings.TrimSpace(k.Currency))
-		if k.IDRPerUnit < 0 || math.IsNaN(k.IDRPerUnit) || math.IsInf(k.IDRPerUnit, 0) {
-			bad("provider %q: idr_per_unit must be a positive number", id)
-		}
-		if cur != "" && cur != "IDR" && cur != "USD" && k.IDRPerUnit <= 0 {
-			bad("provider %q: currency %s needs idr_per_unit (the estimated rupiah per 1 %s)", id, cur, cur)
-		}
-	}
-	curCheck(DefaultProvider, c.Kenari)
-	pseen := map[string]bool{DefaultProvider: true}
+
+	pseen, envSeen := map[string]bool{}, map[string]string{}
 	for i, p := range c.Providers {
 		switch {
 		case !providerRe.MatchString(p.ID):
 			bad("providers[%d].id %q is invalid (lowercase letters, digits, dash)", i, p.ID)
 		case pseen[p.ID]:
-			bad("provider id %q is used twice (%q is the built-in one, set by the kenari: section)", p.ID, DefaultProvider)
+			bad("provider id %q is used twice", p.ID)
 		}
 		pseen[p.ID] = true
-		curCheck(p.ID, p.Kenari)
 		if !contains(ProviderTypes, p.Type) {
 			bad("provider %q: type must be one of %v", p.ID, ProviderTypes)
 		}
@@ -688,17 +750,31 @@ func (c *Config) Validate() error {
 		if p.AccountKeyEnv != "" && !envRe.MatchString(p.AccountKeyEnv) {
 			bad("provider %q: account_key_env must look like %s_ACCOUNT_KEY", p.ID, strings.ToUpper(strings.ReplaceAll(p.ID, "-", "_")))
 		}
-	}
-	for _, cl := range c.Clients {
-		for _, u := range cl.Keys {
-			if !pseen[u.ProviderID()] {
-				bad("client %q key %q: unknown provider %q", cl.Name, u.Name, u.ProviderID())
+		if p.USDPerUnit < 0 || math.IsNaN(p.USDPerUnit) || math.IsInf(p.USDPerUnit, 0) {
+			bad("provider %q: usd_per_unit must be non-negative", p.ID)
+		}
+		kseen := map[string]bool{}
+		for _, k := range p.Keys {
+			if !nameRe.MatchString(k.Name) {
+				bad("provider %q: key name %q is invalid (letters, digits, dot, dash, underscore)", p.ID, k.Name)
+			}
+			if kseen[k.Name] {
+				bad("provider %q: duplicate key %q", p.ID, k.Name)
+			}
+			kseen[k.Name] = true
+			if !envRe.MatchString(k.KeyEnv) {
+				bad("provider %q key %q: secret name must look like PROVIDER_KEY_X (upper case letters, digits, underscore)", p.ID, k.Name)
+			}
+			if other, dup := envSeen[k.KeyEnv]; dup {
+				bad("secret name %s is used by both %s and %s/%s", k.KeyEnv, other, p.ID, k.Name)
+			}
+			envSeen[k.KeyEnv] = p.ID + "/" + k.Name
+			if k.Capability != "" && !contains(KeyCapabilities, k.Capability) {
+				bad("provider %q key %q: capability must be one of %v", p.ID, k.Name, KeyCapabilities)
 			}
 		}
 	}
-	if c.Kenari.AccountKeyEnv != "" && !envRe.MatchString(c.Kenari.AccountKeyEnv) {
-		bad("kenari.account_key_env must look like KENARI_ACCOUNT_KEY")
-	}
+
 	if c.Routing.TopModels < 1 || c.Routing.TopModels > 50 {
 		bad("routing.top_models must be 1..50")
 	}
@@ -771,8 +847,7 @@ func absFrom(base, p string) string {
 	return filepath.Join(base, p)
 }
 
-// HistoryStore keeps the previous versions of the config. The store (SQLite)
-// implements it; nil means no history is kept.
+// HistoryStore keeps the previous versions of the config.
 type HistoryStore interface {
 	AddHistory(id string, yaml []byte)
 	ListHistory() []string
@@ -780,9 +855,7 @@ type HistoryStore interface {
 	HasHistory(id string) bool
 }
 
-// ClientStore is the part of the database that keeps the clients (ADR 0037): the apps, their keys and their
-// presets. The owner edits them in the panel, so they are data, not configuration. The store implements it next
-// to HistoryStore.
+// ClientStore is the part of the database that keeps the clients (ADR 0037).
 type ClientStore interface {
 	Clients() (string, bool)
 	SetClients(raw string) error
@@ -796,8 +869,8 @@ func encodeClients(cl []Client) (string, error) {
 	return string(b), err
 }
 
-// AttachClients loads the clients from the store into c. A store that holds none yet takes the ones the file
-// still carries (the one-time move, ADR 0037) and the file is rewritten without them.
+// AttachClients loads the clients from the store into c. If legacy client-owned
+// keys are present in SQLite, they are migrated into Provider.Keys and persisted.
 func AttachClients(file string, c *Config, h HistoryStore) error {
 	cs, ok := h.(ClientStore)
 	if !ok {
@@ -815,12 +888,17 @@ func AttachClients(file string, c *Config, h HistoryStore) error {
 		return fmt.Errorf("clients in the database: %w", err)
 	}
 	c.Clients = cl
-	return Normalize(c)
+	moved := c.migrateLegacyClientKeys()
+	if err := Normalize(c); err != nil {
+		return err
+	}
+	if moved && file != "" {
+		return Save(file, c, h)
+	}
+	return nil
 }
 
-// Save writes the config atomically (mode 0600) and keeps the previous version in the history store. With a
-// ClientStore the clients go to the database and the file holds only the internal settings; without one they
-// stay in the file.
+// Save writes the config atomically (mode 0600) and keeps the previous version in the history store.
 func Save(file string, c *Config, h HistoryStore) error {
 	if err := c.Validate(); err != nil {
 		return err
@@ -839,7 +917,7 @@ func Save(file string, c *Config, h HistoryStore) error {
 	if old, err := os.ReadFile(file); err == nil && h != nil {
 		t := time.Now().UTC()
 		id := t.Format("20060102-150405.000")
-		for h.HasHistory(id) { // saves within one millisecond must not overwrite each other
+		for h.HasHistory(id) {
 			t = t.Add(time.Millisecond)
 			id = t.Format("20060102-150405.000")
 		}
@@ -861,8 +939,6 @@ func Save(file string, c *Config, h HistoryStore) error {
 	return os.Rename(tmp, file)
 }
 
-// withClients appends the stored clients to a previous file, so a history entry restores the whole
-// configuration. A file that still carries its own clients is left alone.
 func withClients(old []byte, cs ClientStore) []byte {
 	if cs == nil {
 		return old
@@ -901,8 +977,7 @@ func ReadHistory(h HistoryStore, id string) ([]byte, error) {
 
 // ---- secrets ----
 
-// LoadSecrets reads KEY=VALUE lines from the secrets file; the process
-// environment fills anything missing.
+// LoadSecrets reads KEY=VALUE lines from the secrets file.
 func LoadSecrets(file string) map[string]string {
 	out := map[string]string{}
 	if f, err := os.Open(file); err == nil {

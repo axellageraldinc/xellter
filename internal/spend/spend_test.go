@@ -13,11 +13,11 @@ func TestFind(t *testing.T) {
 	if len(got) != 2 || got[0].Client != "loop" || got[1].Client != "new" {
 		t.Fatalf("spikes: %+v", got)
 	}
-	if got[0].UsualIDR < 999 || got[0].UsualIDR > 1001 {
-		t.Fatalf("usual: %v", got[0].UsualIDR)
+	if got[0].UsualUSD < 999 || got[0].UsualUSD > 1001 {
+		t.Fatalf("usual: %v", got[0].UsualUSD)
 	}
-	if got[1].UsualIDR != 0 {
-		t.Fatalf("a client with no history has a zero baseline: %v", got[1].UsualIDR)
+	if got[1].UsualUSD != 0 {
+		t.Fatalf("a client with no history has a zero baseline: %v", got[1].UsualUSD)
 	}
 	if Find(hour, week, 0, 50000) != nil {
 		t.Fatal("a factor of 0 switches the alert off")

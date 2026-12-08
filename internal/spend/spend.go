@@ -9,17 +9,14 @@ import "sort"
 // Spike is a client that spent far more in the last hour than it usually does.
 type Spike struct {
 	Client   string
-	HourIDR  float64 // spent in the last hour
-	UsualIDR float64 // the usual spend per hour over the rest of the week
+	HourUSD  float64 // spent in the last hour (USD)
+	UsualUSD float64 // the usual spend per hour over the rest of the week (USD)
 }
 
 // Window is how many hours the baseline covers.
 const Window = 7 * 24
 
-// Find returns the clients whose last hour cost at least factor times their usual hour and at least floor rupiah.
-// hour is the cost of the last hour per client, week the cost of the last seven days (so it includes the hour).
-// The floor keeps a client that normally spends nothing from alerting on a few rupiah; the factor keeps a client that
-// spends a lot from alerting on an ordinary busy hour. The worst spike comes first.
+// Find returns the clients whose last hour cost at least factor times their usual hour and at least floor USD.
 func Find(hour, week map[string]float64, factor, floor float64) []Spike {
 	if factor <= 0 {
 		return nil
@@ -34,12 +31,12 @@ func Find(hour, week map[string]float64, factor, floor float64) []Spike {
 			usual = 0
 		}
 		if h >= factor*usual {
-			out = append(out, Spike{Client: client, HourIDR: h, UsualIDR: usual})
+			out = append(out, Spike{Client: client, HourUSD: h, UsualUSD: usual})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].HourIDR != out[j].HourIDR {
-			return out[i].HourIDR > out[j].HourIDR
+		if out[i].HourUSD != out[j].HourUSD {
+			return out[i].HourUSD > out[j].HourUSD
 		}
 		return out[i].Client < out[j].Client
 	})

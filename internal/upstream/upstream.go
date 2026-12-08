@@ -1,13 +1,11 @@
-// Package upstream models kenari API keys and the accounts they belong to:
-// account-wide rate limits, free quota and plan budgets (account.go), and
-// per-key cooldowns, circuit breaker and allow lists (this file). Everything is
-// in memory and seeded from the request log at startup.
+// Package upstream models provider-owned API keys and per-provider accounts:
+// cooldowns, circuit breakers, allow-lists, and optional account-wide limits.
+// Provider-specific error classification is delegated to internal/provider.
 package upstream
 
 import (
-	"encoding/json"
 	"fmt"
-	"regexp"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -16,40 +14,39 @@ import (
 
 	"github.com/axellageraldinc/xellter/internal/catalog"
 	"github.com/axellageraldinc/xellter/internal/config"
+	"github.com/axellageraldinc/xellter/internal/provider"
 	"github.com/axellageraldinc/xellter/internal/store"
 )
 
-// Key is one upstream API key with its own failure state. Limits that kenari
-// applies per account are on its Account.
+// Key is one upstream API key owned by a Provider.
 type Key struct {
-	Name string // unique id: "<client>/<key name>", or "account" for the read-only account key
+	Name string // unique id: "<provider>/<key name>", or "account/<provider>" for a read-only account key
 
-	mu       sync.Mutex
-	label    string // the key name inside its client
-	client   string // owner client ("" for the account key)
-	secret   string
-	cfg      config.Upstream
-	acct     *Account
-	local    bool      // the key of models served from this machine: no secret, no kenari account, no limits
-	readOnly bool      // the account key: it reads plan and balance, it never serves requests
-	capable  string    // the service of the provider this key is dedicated to ("" = a model key, "search" = the X search endpoint)
-	cooldown time.Time // key unusable until (rejected key)
-	fails    int       // consecutive failures
-	breaker  time.Time
-	blocked  map[string]time.Time // model -> until
-	blockN   map[string]int
-	learned  map[string]struct{} // models this key may use (probed / learned from 400s); nil = unrestricted
-	probed   bool                // the allow list above is known (a probe succeeded)
-	lastErr  string
-	lastOK   time.Time
+	mu           sync.Mutex
+	label        string // key name inside its provider
+	providerID   string
+	providerType string
+	secret       string
+	cfg          config.ProviderKey
+	acct         *Account
+	local        bool
+	readOnly     bool
+	capable      string
+	cooldown     time.Time
+	fails        int
+	breaker      time.Time
+	blocked      map[string]time.Time // model -> until
+	blockN       map[string]int
+	learned      map[string]struct{} // optional probed/learned model allow-list; nil = unrestricted
+	probed       bool
+	lastErr      string
+	lastOK       time.Time
 }
 
-// LocalKey is the stand-in key every attempt on a local model carries (ADR 0033). It has no secret and no
-// kenari account, so none of kenari's limits, cooldowns or breaker apply to it; a model that keeps failing
-// is still taken out of its preset by the router's eviction.
+// LocalKey is the stand-in key every attempt on a local model carries (ADR 0033).
 func (p *Pool) LocalKey() *Key { return p.local }
 
-// Pool is the set of keys and accounts.
+// Pool is the set of provider keys and provider accounts.
 type Pool struct {
 	mu    sync.RWMutex
 	keys  []*Key
@@ -61,81 +58,68 @@ type Pool struct {
 
 // NewPool returns an empty pool.
 func NewPool() *Pool {
-	return &Pool{by: map[string]*Key{}, accts: map[string]*Account{}, local: &Key{Name: "local", label: "local", local: true,
-		acct: &Account{Name: "local"}, blocked: map[string]time.Time{}, blockN: map[string]int{}}}
-}
-
-// DefaultAccount is the name of the built-in provider's account: the limits kenari applies are per account, and
-// there is a single one. A provider added later has an account named after it (ADR 0040).
-const DefaultAccount = "main"
-
-// ProviderOfAccount is the provider an account name stands for: the inverse of AccountName.
-func ProviderOfAccount(name string) string {
-	if name == DefaultAccount {
-		return config.DefaultProvider
+	return &Pool{
+		by:    map[string]*Key{},
+		accts: map[string]*Account{},
+		local: &Key{
+			Name: "local", label: "local", local: true,
+			acct: &Account{Name: "local", Provider: "local"}, blocked: map[string]time.Time{}, blockN: map[string]int{},
+		},
 	}
-	return name
-}
-
-// AccountName is the name of the account that holds the limits of a provider.
-func AccountName(provider string) string {
-	if provider == "" || provider == config.DefaultProvider {
-		return DefaultAccount
-	}
-	return provider
 }
 
 // Reload applies a new config; state of keys and accounts with unchanged names
-// is kept. st may be nil (tests); it seeds counters of brand-new keys.
+// is preserved. st may be nil (tests).
 func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, st *store.Store) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
 	type entry struct {
-		id, client string
-		u          config.Upstream
-		readOnly   bool
+		id, providerID, providerType string
+		k                            config.ProviderKey
+		readOnly                     bool
 	}
 	var entries []entry
-	for _, cl := range cfg.Clients {
-		for _, u := range cl.Keys {
-			entries = append(entries, entry{cl.Name + "/" + u.Name, cl.Name, u, false})
-		}
-	}
 	for _, pc := range cfg.ProviderList() {
+		for _, k := range pc.Keys {
+			entries = append(entries, entry{
+				id: pc.ID + "/" + k.Name, providerID: pc.ID, providerType: pc.Type,
+				k: k, readOnly: false,
+			})
+		}
 		if env := pc.AccountKeyEnv; env != "" && secrets[env] != "" {
-			// the account key only reads plan quota and balance; it never serves requests
-			id := "account"
-			if pc.ID != config.DefaultProvider {
-				id = "account/" + pc.ID
-			}
-			entries = append(entries, entry{id, "", config.Upstream{Name: id, KeyEnv: env, Provider: pc.ID}, true})
+			id := "account/" + pc.ID
+			entries = append(entries, entry{
+				id: id, providerID: pc.ID, providerType: pc.Type,
+				k: config.ProviderKey{Name: id, KeyEnv: env}, readOnly: true,
+			})
 		}
 	}
+
 	next := make([]*Key, 0, len(entries))
 	by := map[string]*Key{}
 	accts := map[string]*Account{}
 	now := time.Now()
+	for _, pc := range cfg.ProviderList() {
+		a := p.accts[pc.ID]
+		if a == nil {
+			a = &Account{Name: pc.ID, Provider: pc.ID}
+		}
+		accts[pc.ID] = a
+	}
+
 	for _, e := range entries {
-		u := e.u
 		k := p.by[e.id]
 		isNew := k == nil
 		if isNew {
 			k = &Key{Name: e.id, blocked: map[string]time.Time{}, blockN: map[string]int{}}
 		}
-		// every key of a provider belongs to that provider's one account: the limits an upstream applies are
-		// per account, and xellter models one account per provider (ADR 0040).
-		an := AccountName(u.ProviderID())
-		a := accts[an]
+		a := accts[e.providerID]
 		if a == nil {
-			a = p.accts[an]
-			if a == nil {
-				a = &Account{Name: an}
-			}
-			accts[an] = a
+			a = &Account{Name: e.providerID, Provider: e.providerID}
+			accts[e.providerID] = a
 		}
 		if isNew && st != nil {
-			// the account's counters are read by request handlers while this runs, so they are seeded under
-			// its lock, like every other write to them
 			var free, rpm []int64
 			var spend []store.TimedCost
 			if t, err := st.FreeTimes(e.id, startOfUTCDay(now)); err == nil {
@@ -154,7 +138,14 @@ func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, st *store.S
 			a.mu.Unlock()
 		}
 		k.mu.Lock()
-		k.cfg, k.secret, k.acct, k.label, k.client, k.readOnly, k.capable = u, secrets[u.KeyEnv], a, u.Name, e.client, e.readOnly, u.Capability
+		k.cfg = e.k
+		k.providerID = e.providerID
+		k.providerType = e.providerType
+		k.secret = secrets[e.k.KeyEnv]
+		k.acct = a
+		k.label = e.k.Name
+		k.readOnly = e.readOnly
+		k.capable = e.k.Capability
 		k.mu.Unlock()
 		next = append(next, k)
 		by[e.id] = k
@@ -162,36 +153,80 @@ func (p *Pool) Reload(cfg *config.Config, secrets map[string]string, st *store.S
 	p.keys, p.by, p.accts = next, by, accts
 }
 
-// ClientKeys returns the keys that belong to a client and may serve a model
-// call. A key dedicated to a capability (the search endpoint) is not one of
-// them: it never takes part in model routing.
+// ClientKeys returns all model keys (non-readOnly, no special capability) that
+// client is allowed to use (either shared across all clients or explicitly scoped to client).
 func (p *Pool) ClientKeys(client string) []*Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var out []*Key
 	for _, k := range p.keys {
-		if k.Owner() == client && client != "" && k.Capability() == "" {
+		if k.ReadOnly() || k.Capability() != "" {
+			continue
+		}
+		if client == "" || k.AllowsClient(client) {
 			out = append(out, k)
 		}
 	}
 	return out
 }
 
-// ClientCapabilityKeys returns the keys of a client that are dedicated to one
-// capability, in configuration order.
+// ClientCapabilityKeys returns the keys dedicated to capability that client may use.
 func (p *Pool) ClientCapabilityKeys(client, capability string) []*Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var out []*Key
 	for _, k := range p.keys {
-		if k.Owner() == client && client != "" && k.Capability() == capability {
+		if k.ReadOnly() || k.Capability() != capability {
+			continue
+		}
+		if client == "" || k.AllowsClient(client) {
 			out = append(out, k)
 		}
 	}
 	return out
 }
 
-// KeysFor returns the keys of a client that belong to the model's provider.
+// ProviderKeys returns all non-readOnly keys belonging to providerID.
+func (p *Pool) ProviderKeys(providerID string) []*Key {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	var out []*Key
+	for _, k := range p.keys {
+		if !k.ReadOnly() && k.Provider() == providerID {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// AnySecretFor returns the first non-empty secret of a model key for providerID.
+// Used by catalog adapters (e.g. OpenAI, Anthropic, Gemini) whose /models endpoint needs auth.
+func (p *Pool) AnySecretFor(providerID string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, k := range p.keys {
+		if !k.ReadOnly() && k.Capability() == "" && k.Provider() == providerID {
+			if s := k.Secret(); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// AccountKeyFor returns the read-only account key secret for providerID, if configured.
+func (p *Pool) AccountKeyFor(providerID string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, k := range p.keys {
+		if k.ReadOnly() && k.Provider() == providerID {
+			return k.Secret()
+		}
+	}
+	return ""
+}
+
+// KeysFor returns the keys usable by client for model m's provider.
 func (p *Pool) KeysFor(client string, m *catalog.Model) []*Key {
 	var out []*Key
 	for _, k := range p.ClientKeys(client) {
@@ -202,21 +237,28 @@ func (p *Pool) KeysFor(client string, m *catalog.Model) []*Key {
 	return out
 }
 
-// Keys returns the current keys.
+// Keys returns all current keys.
 func (p *Pool) Keys() []*Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return append([]*Key(nil), p.keys...)
 }
 
-// Get returns a key by name.
+// Get returns a key by unique name.
 func (p *Pool) Get(name string) *Key {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.by[name]
 }
 
-// Accounts returns the current accounts sorted by name.
+// Account returns the account for providerID, or nil.
+func (p *Pool) Account(providerID string) *Account {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.accts[providerID]
+}
+
+// Accounts returns the current accounts sorted by provider ID.
 func (p *Pool) Accounts() []*Account {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -231,66 +273,70 @@ func (p *Pool) Accounts() []*Account {
 // Next returns a monotonically increasing counter for round-robin rotation.
 func (p *Pool) Next() uint64 { return p.rr.Add(1) }
 
-// Provider returns the upstream the key belongs to.
+// Provider returns the provider ID this key belongs to.
 func (k *Key) Provider() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.cfg.ProviderID()
+	return k.providerID
 }
 
-// Offers reports whether the key can be used for the model at all: it belongs to the model's provider, has a
-// secret, and the list of models the upstream said it may call (which names models as the upstream does) permits it.
+// ProviderType returns the provider adapter type (openai, anthropic, kenari, ...).
+func (k *Key) ProviderType() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.providerType
+}
+
+// AllowsClient reports whether clientName is allowed to use this key.
+func (k *Key) AllowsClient(clientName string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.cfg.AllowsClient(clientName)
+}
+
+// Offers reports whether the key can be used for model m.
 func (k *Key) Offers(m *catalog.Model) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.secret != "" && k.cfg.ProviderID() == m.ProviderID() && k.allowed(m.WireID())
+	return k.secret != "" && k.providerID == m.ProviderID() && k.allowed(m.WireID())
 }
 
-// Secret returns the kenari key value ("" when the secret is not configured).
+// Secret returns the API key value.
 func (k *Key) Secret() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.secret
 }
 
-// Label returns the key's name inside its client.
+// Label returns the key's short name inside its provider.
 func (k *Key) Label() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.label
 }
 
-// Owner returns the client the key belongs to ("" for the account key).
-func (k *Key) Owner() string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.client
-}
-
-// Config returns the key's config.
-func (k *Key) Config() config.Upstream {
+// Config returns the key's config entry.
+func (k *Key) Config() config.ProviderKey {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.cfg
 }
 
-// ReadOnly reports whether the key is the dashboard's own account key: it
-// reads plan and balance and never serves client traffic.
+// ReadOnly reports whether the key is a read-only account polling key.
 func (k *Key) ReadOnly() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.readOnly
 }
 
-// Capability reports the kenari service this key is dedicated to ("" = a model
-// key). A key with a capability is never probed and never serves a model call.
+// Capability reports the special service this key is dedicated to ("" = model key).
 func (k *Key) Capability() string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.capable
 }
 
-// Account returns the key's account.
+// Account returns the key's provider account.
 func (k *Key) Account() *Account {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -305,8 +351,7 @@ func prune(ts []int64, cut int64) []int64 {
 	return ts[i:]
 }
 
-// AllowedModel reports whether the learned list permits the model. The list
-// comes from kenari itself (a probe or a 400 answer); it is never configured.
+// AllowedModel reports whether the learned allow-list permits model id.
 func (k *Key) AllowedModel(id string) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -321,7 +366,7 @@ func (k *Key) allowed(id string) bool {
 	return true
 }
 
-// Covered reports whether the model is billed to the account's plan right now.
+// Covered reports whether model m is billed to the account's plan right now.
 func (k *Key) Covered(m *catalog.Model, snap *catalog.Snapshot, now time.Time) bool {
 	a := k.Account()
 	a.mu.Lock()
@@ -329,7 +374,7 @@ func (k *Key) Covered(m *catalog.Model, snap *catalog.Snapshot, now time.Time) b
 	return a.covered(m, snap, now)
 }
 
-// FreeCache reports whether cache tokens of the model are free on the account's plan.
+// FreeCache reports whether cache tokens of m are free on the account's plan.
 func (k *Key) FreeCache(m *catalog.Model, snap *catalog.Snapshot, now time.Time) bool {
 	a := k.Account()
 	a.mu.Lock()
@@ -337,19 +382,18 @@ func (k *Key) FreeCache(m *catalog.Model, snap *catalog.Snapshot, now time.Time)
 	if !a.covered(m, snap, now) {
 		return false
 	}
-	pl := snap.Plan(a.planName(now))
-	return pl != nil && config.MatchAny(pl.FreeCache, m.ID)
+	pl := snap.Plan(a.Provider, a.planName(now))
+	return pl != nil && (config.MatchAny(pl.FreeCache, m.ID) || config.MatchAny(pl.FreeCache, m.WireID()))
 }
 
 // Reason codes returned by Check.
 const (
-	OK          = ""
-	Disabled    = "disabled"
-	NoSecret    = "no secret"
-	Cooldown    = "cooldown"
-	BreakerOpen = "breaker open"
-	NotAllowed  = "model not allowed on key"
-	// WrongProvider means the key belongs to another upstream than the model.
+	OK            = ""
+	Disabled      = "disabled"
+	NoSecret      = "no secret"
+	Cooldown      = "cooldown"
+	BreakerOpen   = "breaker open"
+	NotAllowed    = "model not allowed on key"
 	WrongProvider = "key belongs to another provider"
 	Blocked       = "model blocked (recent errors)"
 	PlanLimit     = "plan limit reached"
@@ -358,8 +402,7 @@ const (
 	DailyLimit    = "daily free quota used"
 )
 
-// Check reports why the key cannot take a request for the model right now.
-// It does not reserve anything.
+// Check reports why the key cannot take a request for m right now.
 func (k *Key) Check(m *catalog.Model, snap *catalog.Snapshot, now time.Time) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -375,9 +418,7 @@ func (k *Key) Check(m *catalog.Model, snap *catalog.Snapshot, now time.Time) str
 	return a.check(m, snap, now)
 }
 
-// State reports why a key cannot serve anything at all: no secret, cooling down, or its breaker open. It
-// deliberately does not look at models or per-model limits, because the caller asks it when no model could
-// be attempted and needs to know whether the key itself is the problem.
+// State reports whether the key itself is usable at all.
 func (k *Key) State(now time.Time) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -407,10 +448,10 @@ func (k *Key) check(m *catalog.Model, now time.Time) string {
 	case now.Before(k.breaker):
 		return BreakerOpen
 	}
-	if m == nil { // a state query, not a per-model check
+	if m == nil {
 		return OK
 	}
-	if k.cfg.ProviderID() != m.ProviderID() {
+	if k.providerID != m.ProviderID() {
 		return WrongProvider
 	}
 	if !k.allowed(m.WireID()) {
@@ -422,7 +463,7 @@ func (k *Key) check(m *catalog.Model, now time.Time) string {
 	return OK
 }
 
-// Reserve checks and, if usable, counts the request against the account limits.
+// Reserve checks and, if usable, counts the request against account limits.
 func (k *Key) Reserve(m *catalog.Model, snap *catalog.Snapshot, now time.Time) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -442,12 +483,12 @@ func (k *Key) Reserve(m *catalog.Model, snap *catalog.Snapshot, now time.Time) s
 	return OK
 }
 
-// RecordSpend adds plan-billed catalog cost to the account's estimate.
-func (k *Key) RecordSpend(ts time.Time, cost float64) {
+// RecordSpend adds plan-billed catalog cost (in USD) to the account's estimate.
+func (k *Key) RecordSpend(ts time.Time, costUSD float64) {
 	a := k.Account()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.spend = append(a.spend, store.TimedCost{TS: ts.UnixMilli(), Cost: cost})
+	a.spend = append(a.spend, store.TimedCost{TS: ts.UnixMilli(), Cost: costUSD})
 	cut := ts.Add(-31 * 24 * time.Hour).UnixMilli()
 	i := 0
 	for i < len(a.spend) && a.spend[i].TS < cut {
@@ -456,7 +497,7 @@ func (k *Key) RecordSpend(ts time.Time, cost float64) {
 	a.spend = a.spend[i:]
 }
 
-// SetAllowed replaces the learned allow list (nil = unrestricted).
+// SetAllowed replaces the learned allow-list (nil = unrestricted).
 func (k *Key) SetAllowed(models []string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -478,26 +519,12 @@ func (k *Key) Probed() bool {
 	return k.probed
 }
 
-// ParseAllowed extracts the model list from a kenari "not allowed by this key" error body.
-func ParseAllowed(body []byte) ([]string, bool) {
-	_, msg := errorInfo(body)
-	m := allowedRe.FindStringSubmatch(msg)
-	if m == nil {
-		return nil, false
-	}
-	var out []string
-	for _, id := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || r == ' ' || r == ';' || r == '"' || r == '\'' }) {
-		out = append(out, strings.Trim(id, "."))
-	}
-	return out, true
-}
-
 // Success clears failure state for the key and (key, model).
 func (k *Key) Success(model string, now time.Time) {
 	k.mu.Lock()
 	k.fails = 0
 	k.lastOK = now
-	k.lastErr = "" // a success makes the previous failure history, not current state
+	k.lastErr = ""
 	delete(k.blockN, model)
 	delete(k.blocked, model)
 	a := k.acct
@@ -520,15 +547,11 @@ func backoff(base, max time.Duration, n int) time.Duration {
 
 // Verdict is the router's reaction to an upstream failure.
 type Verdict struct {
-	Retry      bool          // try the next candidate
-	Reason     string        // short text for logs
-	RetryAfter time.Duration // from the Retry-After header, if any
+	Retry      bool
+	Reason     string
+	RetryAfter time.Duration
 }
 
-var allowedRe = regexp.MustCompile(`(?i)allowed models?:\s*(.+)$`)
-
-// Key health is not configurable: a key that keeps failing is a key that is down, and the numbers below are
-// what makes the gateway stop using it for a while without touching a preset's ranking (ADR 0020).
 const (
 	cooldownBase = 30 * time.Second
 	cooldownMax  = 15 * time.Minute
@@ -536,39 +559,51 @@ const (
 	breakerOpen  = 2 * time.Minute
 )
 
-// Failure applies the effects of a failed attempt and says whether to retry.
-// Error codes follow https://kenari.id/docs/rate-limits.
+// Failure applies the effects of a failed attempt using the key's provider adapter.
 func (k *Key) Failure(model string, status int, body []byte, retryAfter time.Duration, now time.Time) Verdict {
-	code, msg := errorInfo(body)
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.local {
-		// Nothing here is a verdict on a key: the local server is either up or it is not. The router's per-preset
-		// eviction and health tracking take a model that keeps failing out of the preset.
 		return Verdict{Retry: status == 0 || status >= 500, Reason: fmt.Sprintf("local server status %d", status)}
 	}
 	a := k.acct
-	base, max := cooldownBase, cooldownMax
 	blockModel := func(d time.Duration) {
 		k.blockN[model]++
 		if d == 0 {
-			d = backoff(base, max, k.blockN[model])
+			d = backoff(cooldownBase, cooldownMax, k.blockN[model])
 		}
 		k.blocked[model] = now.Add(d)
 	}
-	k.lastErr = trim(code + " " + msg)
-	switch {
-	case status == 429 && code == "plan_limit_reached":
+
+	if status == 0 {
+		k.lastErr = "network error"
+		k.fails++
+		if k.fails >= breakerFails {
+			k.breaker = now.Add(breakerOpen)
+			k.fails = 0
+		}
+		return Verdict{true, "network error", 0}
+	}
+
+	var hdr http.Header
+	if retryAfter > 0 {
+		hdr = http.Header{"Retry-After": []string{fmt.Sprintf("%d", int(retryAfter.Seconds()))}}
+	}
+	act := provider.Get(k.providerType).ClassifyError(status, body, hdr)
+	k.lastErr = trim(act.Detail)
+
+	switch act.Kind {
+	case provider.ErrPlanLimit:
 		a.mu.Lock()
 		a.planBlocked = now.Add(5 * time.Minute)
 		a.mu.Unlock()
 		return Verdict{true, "plan limit reached", 0}
-	case status == 429 && code == "free_quota_daily":
+	case provider.ErrFreeQuotaDaily:
 		a.mu.Lock()
 		a.freeDailyUntil = startOfUTCDay(now).Add(24 * time.Hour)
 		a.mu.Unlock()
 		return Verdict{true, "free daily quota used (resets 00:00 UTC)", 0}
-	case status == 429 && code == "free_quota_rpm":
+	case provider.ErrFreeQuotaRPM:
 		d := retryAfter
 		if d <= 0 {
 			d = 60 * time.Second
@@ -577,71 +612,62 @@ func (k *Key) Failure(model string, status int, body []byte, retryAfter time.Dur
 		a.freeRPMUntil = now.Add(d)
 		a.mu.Unlock()
 		return Verdict{true, "free quota per minute", d}
-	case status == 429 && code == "upstream_error":
-		blockModel(0) // the provider behind this model is rate limiting
-		return Verdict{true, "provider rate limited", 0}
-	case status == 429:
+	case provider.ErrRateLimitAcct:
 		d := retryAfter
 		a.mu.Lock()
 		if d <= 0 {
 			a.blockN++
-			d = backoff(base, max, a.blockN)
+			d = backoff(cooldownBase, cooldownMax, a.blockN)
 		}
-		if d > max {
-			d = max
+		if d > cooldownMax {
+			d = cooldownMax
 		}
-		a.cooldown = now.Add(d) // kenari limits per account: every key of it waits
+		a.cooldown = now.Add(d)
 		a.mu.Unlock()
 		return Verdict{true, "rate limited", retryAfter}
-	case status == 402:
+	case provider.ErrRateLimitKey:
+		d := act.Cooldown
+		if retryAfter > 0 {
+			d = retryAfter
+		}
+		if d <= 0 {
+			d = cooldownBase
+		}
+		k.cooldown = now.Add(d)
+		return Verdict{true, "rate limited", d}
+	case provider.ErrBalanceEmpty:
 		a.mu.Lock()
 		a.balanceEmpty = now.Add(10 * time.Minute)
 		a.mu.Unlock()
 		return Verdict{true, "insufficient balance", 0}
-	case status == 401 || status == 403:
+	case provider.ErrAuth:
 		k.cooldown = now.Add(5 * time.Minute)
 		k.fails++
 		return Verdict{true, "key rejected", 0}
-	case status == 400 || status == 404:
-		low := strings.ToLower(msg)
-		if list, ok := ParseAllowed(body); ok {
-			k.learned = make(map[string]struct{}, len(list))
-			for _, id := range list {
+	case provider.ErrModelNotAllowed:
+		if len(act.AllowedModels) > 0 {
+			k.learned = make(map[string]struct{}, len(act.AllowedModels))
+			for _, id := range act.AllowedModels {
 				k.learned[id] = struct{}{}
 			}
 			return Verdict{true, "model not allowed for key (learned allow list)", 0}
 		}
-		if code == "model_not_found" || strings.Contains(low, "not allowed") || strings.Contains(low, "model not found") || strings.Contains(low, "no access") {
+		blockModel(10 * time.Minute)
+		return Verdict{true, "model unavailable on key", 0}
+	case provider.ErrTransient:
+		blockModel(0)
+		return Verdict{true, "upstream error", 0}
+	default:
+		low := strings.ToLower(act.Detail)
+		if strings.Contains(low, "context_length_exceeded") || strings.Contains(low, "maximum context length") {
+			return Verdict{false, "context length exceeded", 0}
+		}
+		if strings.Contains(low, "model_not_found") || strings.Contains(low, "model not found") || strings.Contains(low, "no access") {
 			blockModel(10 * time.Minute)
 			return Verdict{true, "model unavailable on key", 0}
 		}
-		// A context that does not fit is the caller's history, not a fault of the
-		// model. It must not count towards the model's failure record: evicting a
-		// healthy model because one request was too long would take it out of the
-		// preset for a reason that has nothing to do with the model (ADR 0020,
-		// ADR 0026). The retry is refused too, because the same request will not
-		// fit on the next key either.
-		if code == "context_length_exceeded" || strings.Contains(low, "maximum context length") {
-			return Verdict{false, "context length exceeded", 0}
-		}
 		return Verdict{false, "client error", 0}
-	case status == 0:
-		// A transport failure says nothing about one model, so it counts towards the key's breaker: after a few
-		// in a row the key is treated as down for everyone.
-		k.fails++
-		if k.fails >= breakerFails {
-			k.breaker = now.Add(breakerOpen)
-			k.fails = 0
-		}
-		return Verdict{true, "network error", 0}
-	case status == 408 || status >= 500:
-		// A server error is attributable to the model or its provider, so it blocks that model only. The
-		// preset's own eviction rule (three errors in an hour) is what takes a model out of a preset; letting
-		// one bad model trip the key's breaker would take every healthy model down with it (ADR 0020).
-		blockModel(0)
-		return Verdict{true, "upstream error", 0}
 	}
-	return Verdict{false, "client error", 0}
 }
 
 func trim(s string) string {
@@ -652,33 +678,13 @@ func trim(s string) string {
 	return s
 }
 
-func errorInfo(body []byte) (code, msg string) {
-	var e struct {
-		Error struct {
-			Code    any    `json:"code"`
-			Message string `json:"message"`
-			Type    string `json:"type"`
-		} `json:"error"`
-		Message string `json:"message"`
-	}
-	if json.Unmarshal(body, &e) != nil {
-		return "", string(body)
-	}
-	if c, ok := e.Error.Code.(string); ok {
-		code = c
-	}
-	msg = e.Error.Message
-	if msg == "" {
-		msg = e.Message
-	}
-	return
-}
-
 // Status is the dashboard view of a key.
 type Status struct {
 	Name         string    `json:"name"`
 	Label        string    `json:"label"`
-	Client       string    `json:"client"`
+	Provider     string    `json:"provider"`
+	Clients      []string  `json:"clients,omitempty"`
+	Capability   string    `json:"capability,omitempty"`
 	Account      string    `json:"account"`
 	Tier         string    `json:"tier"`
 	HasSecret    bool      `json:"has_secret"`
@@ -688,14 +694,19 @@ type Status struct {
 	Learned      []string  `json:"learned_allow"`
 	LastError    string    `json:"last_error"`
 	LastOK       time.Time `json:"last_ok"`
-	Unrestricted bool      `json:"unrestricted"` // may read account quota and balance
+	Unrestricted bool      `json:"unrestricted"`
 }
 
 // Status snapshots the key for display.
 func (k *Key) Status(now time.Time) Status {
 	k.mu.Lock()
 	a := k.acct
-	st := Status{Name: k.Name, Label: k.label, Client: k.client, Account: a.Name, Tier: a.tier(now), HasSecret: k.secret != "", CooldownEnd: k.cooldown, BreakerEnd: k.breaker, LastError: k.lastErr, LastOK: k.lastOK}
+	st := Status{
+		Name: k.Name, Label: k.label, Provider: k.providerID,
+		Clients: append([]string(nil), k.cfg.Clients...), Capability: k.capable,
+		Account: a.Name, Tier: a.tier(now), HasSecret: k.secret != "",
+		CooldownEnd: k.cooldown, BreakerEnd: k.breaker, LastError: k.lastErr, LastOK: k.lastOK,
+	}
 	for m, until := range k.blocked {
 		if now.Before(until) {
 			st.Blocked = append(st.Blocked, m)

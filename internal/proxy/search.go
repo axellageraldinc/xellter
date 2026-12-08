@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/axellageraldinc/xellter/internal/config"
+	"github.com/axellageraldinc/xellter/internal/provider"
 	"github.com/axellageraldinc/xellter/internal/store"
 )
 
@@ -102,13 +103,20 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, cl *config.Clien
 	}
 
 	row := store.Request{TS: start.UnixMilli(), Client: cl.Name, Requested: "x/search", Model: "x/search",
-		Upstream: cl.Name + "/" + key.Label(), Path: r.URL.Path, Billing: "payg", Attempt: attempts, Key: cl.KeyHint, Unit: "service", Units: 1}
+		Upstream: key.Name, Path: r.URL.Path, Billing: "payg", Attempt: attempts, Key: cl.KeyHint, Unit: "service", Units: 1}
 	row.Status = status
 	row.UpstreamModel = searchModel(res0Header, raw)
 	row.OK = status >= 200 && status < 300
 	row.LatencyMS = int(s.Now().Sub(start) / time.Millisecond)
 	if row.OK {
-		row.CatalogCost = float64(searchPriceMicroIDR) / 1e6
+		fx := cfg.Server.USDIDR
+		if snap := s.cat.Snapshot(); snap != nil && snap.USDIDR > 0 {
+			fx = snap.USDIDR
+		}
+		if fx <= 0 {
+			fx = config.DefaultUSDIDR
+		}
+		row.CatalogCost = (float64(searchPriceMicroIDR) / 1e6) / fx
 	} else if err != nil {
 		row.Err = "network: " + trimErr(err)
 	} else {
@@ -149,12 +157,11 @@ func searchModel(h http.Header, body []byte) string {
 }
 
 // sendSearch makes one attempt against the upstream search endpoint.
-func (s *Server) sendSearch(r *http.Request, conn config.ProviderConn, secret string, body []byte) (*http.Response, error) {
+func (s *Server) sendSearch(r *http.Request, conn config.Provider, secret string, body []byte) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, conn.BaseURL+"/v1/x/search", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+secret)
-	req.Header.Set("User-Agent", conn.UserAgent)
+	provider.Get(conn.Type).PrepareRequest(req, toProviderConn(conn), secret, "/v1/x/search", "")
 	res, err := s.hc.Do(req)
 	if err != nil {
 		cancel()

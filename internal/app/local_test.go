@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/axellageraldinc/xellter/internal/config"
 )
@@ -185,13 +186,18 @@ func TestLocalModelShowsInClientUsage(t *testing.T) {
 		}
 	}
 	e.a.St.Flush()
-	for _, p := range []string{"/v1/usage?range=24h", "/v1/usage/models?range=24h"} {
-		if b := get(t, e, p); !strings.Contains(b, `"maleo-small-id"`) {
-			t.Errorf("%s does not list the local model: %s", p, b)
+	rows, err := e.a.St.ModelUsage(time.Now().Add(-time.Hour), "babu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range rows {
+		if r.Model == "maleo-small-id" && r.Billing == "free" && r.Requests >= 1 {
+			found = true
 		}
 	}
-	if b := get(t, e, "/v1/usage?range=24h"); !strings.Contains(b, `"billing_kind":"free"`) {
-		t.Errorf("a local model is billed as free: %s", b)
+	if !found {
+		t.Fatalf("local model not logged as free in usage: %+v", rows)
 	}
 	if b := get(t, e, "/v1/models"); !strings.Contains(b, `"stt"`) {
 		t.Errorf("the client's preset list: %s", b)

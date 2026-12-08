@@ -9,46 +9,45 @@ import (
 	"github.com/axellageraldinc/xellter/internal/store"
 )
 
-// Window is one plan budget window as reported by kenari (GET /v1/account/quota).
+// Window is one subscription budget window reported by a provider AccountPoller, in USD.
 type Window struct {
-	BudgetRP    float64   `json:"budget_rp"`
-	UsedRP      float64   `json:"used_rp"`
-	RemainingRP float64   `json:"remaining_rp"`
-	UsedFrac    float64   `json:"used_frac"`
-	ResetsAt    time.Time `json:"resets_at"`
+	BudgetUSD    float64   `json:"budget_usd"`
+	UsedUSD      float64   `json:"used_usd"`
+	RemainingUSD float64   `json:"remaining_usd"`
+	UsedFrac     float64   `json:"used_frac"`
+	ResetsAt     time.Time `json:"resets_at"`
 }
 
-// PlanInfo is what kenari says about the account's plan. It can only be read
-// with an unrestricted key; restricted keys get 403 restricted_key_not_allowed.
+// PlanInfo is a provider's reported subscription plan state.
 type PlanInfo struct {
-	Name    string            `json:"name"`    // empty = the account has no active plan
-	Windows map[string]Window `json:"windows"` // five_hour, week, month
+	Name    string            `json:"name"`    // empty = no active plan
+	Windows map[string]Window `json:"windows"` // e.g. five_hour, week, month
 	Fetched time.Time         `json:"fetched"`
 }
 
 const infoFresh = 30 * time.Minute
 
-// Account is the shared state of all keys that belong to one kenari account.
-// kenari applies rate limits, free quotas and plan budgets per account, not per
-// key, so these live here and not on Key.
+// Account holds per-provider shared state (optional subscription plan, balance,
+// and account-wide rate limits for providers that enforce them).
 type Account struct {
-	Name string
+	Name     string // provider ID
+	Provider string // provider ID
 
-	mu             sync.Mutex
-	spend          []store.TimedCost // estimated plan-billed spend at catalog prices
-	rpm            []int64           // request times (ms), last minute
-	free           []int64           // free-model request times (ms) since 00:00 UTC
-	cooldown       time.Time         // rate_limit_exceeded: nothing can be sent
-	freeRPMUntil   time.Time
-	freeDailyUntil time.Time
-	planBlocked    time.Time
-	balanceEmpty   time.Time
-	blockN         int
-	info           *PlanInfo
-	infoKey        string // key that may read quota (unrestricted), "" = none
-	balanceIDR     float64
-	balanceAt      time.Time
-	topupThreshold float64 // balance (IDR) from which kenari lifts the free-tier limits
+	mu                sync.Mutex
+	spend             []store.TimedCost // estimated plan-billed spend in USD
+	rpm               []int64           // request times (ms), last minute
+	free              []int64           // free-model request times (ms) since 00:00 UTC
+	cooldown          time.Time         // account-wide rate limit cooldown
+	freeRPMUntil      time.Time
+	freeDailyUntil    time.Time
+	planBlocked       time.Time
+	balanceEmpty      time.Time
+	blockN            int
+	info              *PlanInfo
+	infoKey           string // key that read quota/balance, "" = none
+	balanceUSD        float64
+	balanceAt         time.Time
+	topupThresholdUSD float64
 }
 
 func startOfUTCDay(t time.Time) time.Time {
@@ -56,43 +55,41 @@ func startOfUTCDay(t time.Time) time.Time {
 	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// SetInfo stores kenari's view of the plan; key is the key that was allowed to read it.
+// SetInfo stores a provider's reported plan state.
 func (a *Account) SetInfo(info *PlanInfo, key string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.info, a.infoKey = info, key
 	if info != nil && info.Name != "" {
-		a.planBlocked = time.Time{} // fresh numbers replace our guess
+		a.planBlocked = time.Time{}
 	}
 }
 
-// SetTopupThreshold sets the balance (IDR) from which kenari lifts the free-tier limits.
-func (a *Account) SetTopupThreshold(idr float64) {
+// SetTopupThreshold sets the USD balance threshold above which tiered free limits lift.
+func (a *Account) SetTopupThreshold(usd float64) {
 	a.mu.Lock()
-	a.topupThreshold = idr
+	a.topupThresholdUSD = usd
 	a.mu.Unlock()
 }
 
-// SetBalance stores the account balance in IDR.
-func (a *Account) SetBalance(idr float64, at time.Time) {
+// SetBalance stores the account balance in USD.
+func (a *Account) SetBalance(usd float64, at time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.balanceIDR, a.balanceAt = idr, at
-	if idr > 0 {
+	a.balanceUSD, a.balanceAt = usd, at
+	if usd > 0 {
 		a.balanceEmpty = time.Time{}
 	}
 }
 
-// QuotaKey returns the name of an unrestricted key of this account ("" if none known).
+// QuotaKey returns the name of the key that read quota/balance ("" if none).
 func (a *Account) QuotaKey() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.infoKey
 }
 
-// Tier is the account's effective tier: "plan" when kenari reports a plan,
-// "topup" when the balance is above kenari's threshold, else "free". There is
-// no configured tier (ADR 0012).
+// Tier returns the account's effective tier: "plan", "topup", or "free".
 func (a *Account) Tier(now time.Time) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -102,13 +99,13 @@ func (a *Account) Tier(now time.Time) string {
 func (a *Account) tier(now time.Time) string {
 	if a.info != nil {
 		if a.info.Name != "" {
-			return "plan" // a plan was reported; it lasts until kenari says otherwise
+			return "plan"
 		}
 		if now.Sub(a.info.Fetched) < infoFresh {
-			return "free" // kenari says there is no plan any more
+			return "free"
 		}
 	}
-	if a.balanceAt.After(time.Time{}) && a.balanceIDR >= a.topupThreshold {
+	if !a.balanceAt.IsZero() && a.balanceUSD >= a.topupThresholdUSD {
 		return "topup"
 	}
 	return "free"
@@ -135,11 +132,11 @@ func (a *Account) limits(t catalog.FreeTier, now time.Time) (rpm, daily int) {
 }
 
 func (a *Account) inScope(m *catalog.Model, snap *catalog.Snapshot, now time.Time) bool {
-	if a.tier(now) != "plan" {
+	if snap == nil || a.tier(now) != "plan" {
 		return false
 	}
-	pl := snap.Plan(a.planName(now))
-	return pl != nil && config.MatchAny(pl.Scope, m.ID)
+	pl := snap.Plan(a.Provider, a.planName(now))
+	return pl != nil && (config.MatchAny(pl.Scope, m.ID) || config.MatchAny(pl.Scope, m.WireID()))
 }
 
 func (a *Account) sums(now time.Time) (s5, sw, sm float64) {
@@ -158,7 +155,6 @@ func (a *Account) sums(now time.Time) (s5, sw, sm float64) {
 	return
 }
 
-// spentSince is our own estimate of plan spend after t (to age kenari's numbers).
 func (a *Account) spentSince(t, now time.Time) float64 {
 	var v float64
 	for _, s := range a.spend {
@@ -169,33 +165,31 @@ func (a *Account) spentSince(t, now time.Time) float64 {
 	return v
 }
 
-// covered reports whether the model is paid for by the account's plan right
-// now. The plan is only known when kenari reported it; the numbers come from
-// kenari, and our own estimate of the spend since then ages them.
+// covered reports whether the model is currently covered by the account's plan.
 func (a *Account) covered(m *catalog.Model, snap *catalog.Snapshot, now time.Time) bool {
 	if now.Before(a.planBlocked) || !a.inScope(m, snap, now) {
 		return false
 	}
 	over := func(spent, budget float64) bool { return budget > 0 && spent >= budget*0.97 }
 	if a.info != nil && now.Sub(a.info.Fetched) < infoFresh && a.info.Name != "" {
-		extra := a.spentSince(a.info.Fetched, now) // spend since kenari last told us
+		extra := a.spentSince(a.info.Fetched, now)
 		for _, w := range a.info.Windows {
-			if w.ResetsAt.After(now) && over(w.UsedRP+extra, w.BudgetRP) {
+			if w.ResetsAt.After(now) && over(w.UsedUSD+extra, w.BudgetUSD) {
 				return false
 			}
 		}
 		return true
 	}
-	pl := snap.Plan(a.planName(now))
+	pl := snap.Plan(a.Provider, a.planName(now))
 	if pl == nil {
 		return false
 	}
 	s5, sw, sm := a.sums(now)
-	return !(over(s5, pl.Budget5h) || over(sw, pl.BudgetWeek) || over(sm, pl.BudgetMon))
+	return !(over(s5, pl.Budget5hUSD) || over(sw, pl.BudgetWeekUSD) || over(sm, pl.BudgetMonUSD))
 }
 
-// check applies the account-wide limits. Free models and paid models are
-// limited differently (free quota per minute / per UTC day; plan budget; balance).
+// check applies account-wide limits. Tiered free-quota limits are enforced ONLY
+// for providers that publish a FreeTier in the catalog snapshot.
 func (a *Account) check(m *catalog.Model, snap *catalog.Snapshot, now time.Time) string {
 	if now.Before(a.cooldown) {
 		return Cooldown
@@ -214,17 +208,19 @@ func (a *Account) check(m *catalog.Model, snap *catalog.Snapshot, now time.Time)
 	case !inPlan && now.Before(a.balanceEmpty):
 		return NoBalance
 	}
-	rpm, daily := a.limits(snap.Tier, now)
-	if rpm > 0 {
-		a.rpm = prune(a.rpm, now.Add(-time.Minute).UnixMilli())
-		if len(a.rpm) >= rpm {
-			return RPMLimit
+	if tier, ok := snap.HasTier(a.Provider); ok {
+		rpm, daily := a.limits(tier, now)
+		if rpm > 0 {
+			a.rpm = prune(a.rpm, now.Add(-time.Minute).UnixMilli())
+			if len(a.rpm) >= rpm {
+				return RPMLimit
+			}
 		}
-	}
-	if m.Free && daily > 0 {
-		a.free = prune(a.free, startOfUTCDay(now).UnixMilli())
-		if len(a.free) >= daily {
-			return DailyLimit
+		if m.Free && daily > 0 {
+			a.free = prune(a.free, startOfUTCDay(now).UnixMilli())
+			if len(a.free) >= daily {
+				return DailyLimit
+			}
 		}
 	}
 	return OK
@@ -244,22 +240,22 @@ func (a *Account) reset() {
 	a.blockN = 0
 }
 
-// AccountStatus is the dashboard view of an account.
+// AccountStatus is the dashboard view of a provider account.
 type AccountStatus struct {
 	Name        string            `json:"name"`
-	Provider    string            `json:"provider"` // the upstream the account belongs to
+	Provider    string            `json:"provider"`
 	Tier        string            `json:"tier"`
 	Plan        string            `json:"plan"`
-	PlanSource  string            `json:"plan_source"` // api (read from the provider) | detected
+	PlanSource  string            `json:"plan_source"` // api | detected
 	QuotaKey    string            `json:"quota_key"`
-	Windows     map[string]Window `json:"windows"`         // from kenari when known
-	Estimated   [3]float64        `json:"estimated_spend"` // our own estimate: 5h, week, month
-	Budget      [3]float64        `json:"plan_budget"`
+	Windows     map[string]Window `json:"windows,omitempty"`
+	Estimated   [3]float64        `json:"estimated_spend"` // 5h, week, month in USD
+	Budget      [3]float64        `json:"plan_budget"`     // 5h, week, month in USD
 	RPMLimit    int               `json:"rpm_limit"`
 	RPMUsed     int               `json:"rpm_used"`
 	DailyLimit  int               `json:"daily_limit"`
 	DailyUsed   int               `json:"daily_used"`
-	BalanceIDR  float64           `json:"balance_idr"`
+	BalanceUSD  float64           `json:"balance_usd"`
 	BalanceAt   time.Time         `json:"balance_at"`
 	Cooldown    time.Time         `json:"cooldown_until"`
 	FreeBlocked time.Time         `json:"free_blocked_until"`
@@ -270,12 +266,19 @@ type AccountStatus struct {
 func (a *Account) Status(snap *catalog.Snapshot, now time.Time) AccountStatus {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	rpm, daily := a.limits(snap.Tier, now)
+	var rpm, daily int
+	if tier, ok := snap.HasTier(a.Provider); ok {
+		rpm, daily = a.limits(tier, now)
+	}
 	a.rpm = prune(a.rpm, now.Add(-time.Minute).UnixMilli())
 	a.free = prune(a.free, startOfUTCDay(now).UnixMilli())
-	st := AccountStatus{Name: a.Name, Provider: ProviderOfAccount(a.Name), Tier: a.tier(now), Plan: a.planName(now), PlanSource: "detected", QuotaKey: a.infoKey,
-		RPMLimit: rpm, RPMUsed: len(a.rpm), DailyLimit: daily, DailyUsed: len(a.free), BalanceIDR: a.balanceIDR, BalanceAt: a.balanceAt,
-		Cooldown: a.cooldown, PlanBlocked: a.planBlocked}
+	st := AccountStatus{
+		Name: a.Name, Provider: a.Provider, Tier: a.tier(now), Plan: a.planName(now),
+		PlanSource: "detected", QuotaKey: a.infoKey,
+		RPMLimit: rpm, RPMUsed: len(a.rpm), DailyLimit: daily, DailyUsed: len(a.free),
+		BalanceUSD: a.balanceUSD, BalanceAt: a.balanceAt,
+		Cooldown: a.cooldown, PlanBlocked: a.planBlocked,
+	}
 	st.FreeBlocked = a.freeDailyUntil
 	if a.freeRPMUntil.After(st.FreeBlocked) {
 		st.FreeBlocked = a.freeRPMUntil
@@ -283,9 +286,11 @@ func (a *Account) Status(snap *catalog.Snapshot, now time.Time) AccountStatus {
 	if a.info != nil && a.info.Name != "" {
 		st.PlanSource, st.Windows = "api", a.info.Windows
 	}
-	if pl := snap.Plan(st.Plan); pl != nil {
-		st.Estimated[0], st.Estimated[1], st.Estimated[2] = a.sums(now)
-		st.Budget = [3]float64{pl.Budget5h, pl.BudgetWeek, pl.BudgetMon}
+	if snap != nil {
+		if pl := snap.Plan(a.Provider, st.Plan); pl != nil {
+			st.Estimated[0], st.Estimated[1], st.Estimated[2] = a.sums(now)
+			st.Budget = [3]float64{pl.Budget5hUSD, pl.BudgetWeekUSD, pl.BudgetMonUSD}
+		}
 	}
 	return st
 }

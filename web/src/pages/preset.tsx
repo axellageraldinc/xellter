@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Brain, Check, ChevronDown, Pencil, Search, Sparkles, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { CatalogMix, CatalogRow, PresetView } from '@/lib/types'
-import { ctx, rp, secs } from '@/lib/format'
+import { ctx, money, secs } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -40,6 +40,7 @@ const KIND_ICON: Record<string, string> = {
   music: 'M',
   systemone: 'O',
   embeddings: 'E',
+  rerank: 'K',
 }
 
 /**
@@ -60,7 +61,7 @@ export function PresetCard({
   const [excluded, setExcluded] = React.useState<string[]>(preset.excluded ?? [])
   const [sticky, setSticky] = React.useState(preset.sticky)
   const [autoAdd, setAutoAdd] = React.useState(preset.auto_add)
-  const [cap, setCap] = React.useState(preset.daily_cap_idr ? String(preset.daily_cap_idr) : '')
+  const [cap, setCap] = React.useState(preset.daily_cap_usd ? String(preset.daily_cap_usd) : '')
   const [picking, setPicking] = React.useState(false)
   const [renaming, setRenaming] = React.useState(false)
   const toast = useToast()
@@ -69,7 +70,7 @@ export function PresetCard({
     optimization !== preset.optimization ||
     sticky !== preset.sticky ||
     autoAdd !== preset.auto_add ||
-    (Number(cap) || 0) !== (preset.daily_cap_idr || 0) ||
+    (Number(cap) || 0) !== (preset.daily_cap_usd || 0) ||
     [...excluded].sort().join('\n') !== [...(preset.excluded ?? [])].sort().join('\n') ||
     models.length !== preset.models.length ||
     [...models].sort().join('\n') !== [...preset.models].sort().join('\n')
@@ -91,9 +92,9 @@ export function PresetCard({
     setModels(preset.models)
     setSticky(preset.sticky)
     setAutoAdd(preset.auto_add)
-    setCap(preset.daily_cap_idr ? String(preset.daily_cap_idr) : '')
+    setCap(preset.daily_cap_usd ? String(preset.daily_cap_usd) : '')
     setExcluded(preset.excluded ?? [])
-  }, [preset.optimization, preset.models, preset.sticky, preset.auto_add, preset.excluded, preset.daily_cap_idr])
+  }, [preset.optimization, preset.models, preset.sticky, preset.auto_add, preset.excluded, preset.daily_cap_usd])
 
   async function save() {
     try {
@@ -109,7 +110,7 @@ export function PresetCard({
           excluded,
           sticky,
           auto_add: autoAdd,
-          daily_cap_idr: Math.max(0, Number(cap) || 0),
+          daily_cap_usd: Math.max(0, Number(cap) || 0),
         },
       })
       toast.push('Preset saved')
@@ -231,27 +232,27 @@ export function PresetCard({
           />
         </div>
 
-        {/* A daily spend ceiling in rupiah. Empty is no limit; at the cap the preset answers 429 until midnight. */}
+        {/* A daily spend ceiling in USD. Empty is no limit; at the cap the preset answers 429 until midnight. */}
         <div className="flex items-start justify-between gap-4 rounded-md border border-border bg-surface-muted/40 px-3 py-2.5">
           <div className="min-w-0">
             <div className="text-xs font-medium text-text-secondary">Daily cap</div>
             <div className="mt-0.5 text-xs text-text-muted">
-              {preset.daily_cap_idr > 0
-                ? `Rp ${Math.round(preset.spent_today_idr).toLocaleString('id-ID')} of Rp ${preset.daily_cap_idr.toLocaleString('id-ID')} spent today. At the cap this preset refuses requests until midnight.`
-                : 'No limit. Set a rupiah amount to stop this preset for the rest of the day once it is spent.'}
+              {preset.daily_cap_usd > 0
+                ? `${money(preset.spent_today_usd)} of ${money(preset.daily_cap_usd)} spent today. At the cap this preset refuses requests until midnight.`
+                : 'No limit. Set a USD amount to stop this preset for the rest of the day once it is spent.'}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <span className="text-xs text-text-muted">Rp</span>
+            <span className="text-xs text-text-muted">$</span>
             <input
               type="number"
               min={0}
-              step={1000}
-              inputMode="numeric"
+              step={0.5}
+              inputMode="decimal"
               value={cap}
               placeholder="No limit"
               onChange={(e) => setCap(e.target.value)}
-              aria-label="Daily cap in rupiah"
+              aria-label="Daily cap in USD"
               className="h-8 w-28 rounded-md border border-border bg-surface px-2 text-right text-sm"
             />
           </div>
@@ -594,7 +595,7 @@ function ModelPicker({
                                     {priceLine(m)}
                                     {m.mix_cost_known && (
                                       <span className="ml-2 text-text-secondary" title="One average request of this client at today's prices">
-                                        ≈ {perReq(m.mix_cost_idr)}/req
+                                        ≈ {money(m.mix_cost_usd)}/req
                                       </span>
                                     )}
                                   </span>
@@ -735,7 +736,7 @@ function PickSelect({
 
 /** priceKey ranks a model by price: free is 0, then one average request, else the reference cost, else in + out. */
 const priceKey = (m: CatalogRow) =>
-  m.free ? 0 : m.mix_cost_known ? m.mix_cost_idr : m.ref_cost_known ? m.ref_cost_idr : m.in_idr + m.out_idr
+  m.free ? 0 : m.mix_cost_known ? m.mix_cost_usd : m.ref_cost_known ? m.ref_cost_usd : m.in_usd + m.out_usd
 
 function sortCmp(sort: string): ((a: CatalogRow, b: CatalogRow) => number) | null {
   switch (sort) {
@@ -766,9 +767,6 @@ function matchThinking(m: CatalogRow, f: string): boolean {
   const l = f.slice(2)
   return levels.includes(l) || (l === 'none' && !!m.effort_toggle)
 }
-
-/** perReq is a small rupiah amount: Rp0.37, Rp4.7, Rp35. */
-const perReq = (v: number) => (v === 0 ? 'Rp0' : v < 1 ? `Rp${v.toFixed(2)}` : v < 10 ? `Rp${v.toFixed(1)}` : `Rp${Math.round(v)}`)
 
 /** tok is a token count read at a glance: 540, 3.2k. */
 const tok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(n)}`)
@@ -810,12 +808,11 @@ function EffortBadge({ m }: { m: CatalogRow }) {
   )
 }
 
-/** priceLine is the exact price line: in, out, cache read, cache write, in rupiah. */
 function priceLine(m: CatalogRow): string {
-  const unit = (m.lines ?? []).map((l) => `${rp(l.idr)}/${l.unit}`).join(' · ')
-  if (!m.free && !m.in_idr && !m.out_idr && unit) return unit
-  const p = (v: number) => (v > 0 ? rp(v) : m.free ? 'Rp0' : '—')
-  return `in ${p(m.in_idr)} · out ${p(m.out_idr)}`
+  const unit = (m.lines ?? []).map((l) => `${money(l.usd)}/${l.unit}`).join(' · ')
+  if (!m.free && !m.in_usd && !m.out_usd && unit) return unit
+  const p = (v: number) => (v > 0 ? money(v) : m.free ? money(0) : '—')
+  return `in ${p(m.in_usd)} · out ${p(m.out_usd)}`
 }
 
 /** groupReasons groups the left-out models by the reason they were left out. */

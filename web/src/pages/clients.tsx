@@ -159,7 +159,7 @@ function AddClientDialog({
 }) {
   const [name, setName] = React.useState('')
   const [purpose, setPurpose] = React.useState('general')
-  const [kenariKey, setKenariKey] = React.useState('')
+  const [apiKey, setApiKey] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
 
@@ -169,7 +169,7 @@ function AddClientDialog({
     try {
       const r = await api<{ key: string }>('clients', {
         method: 'POST',
-        body: { action: 'create', name: name.trim(), purpose, key: kenariKey },
+        body: { action: 'create', name: name.trim(), purpose, key: apiKey },
       })
       onDone(name.trim().replace(/\s+/g, '-'), r.key)
     } catch (e) {
@@ -218,10 +218,10 @@ function AddClientDialog({
           <Field label="API key" hint="Optional. Stored on this server only, never in the config file.">
             <Input
               type="password"
-              value={kenariKey}
-              placeholder="kn-…"
+              value={apiKey}
+              placeholder="sk-…"
               autoComplete="off"
-              onChange={(e) => setKenariKey(e.target.value)}
+              onChange={(e) => setApiKey(e.target.value)}
             />
           </Field>
           {error && <p className="text-sm text-danger-text">{error}</p>}

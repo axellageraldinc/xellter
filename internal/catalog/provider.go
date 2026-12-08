@@ -2,76 +2,137 @@ package catalog
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
+	"time"
 )
 
-// Named is a source together with the provider it speaks for.
+// Named is a catalog source paired with its provider ID.
+// When BareIDs is true (legacy migrated configs), models keep their bare IDs;
+// otherwise every model is qualified as "<ID>/<model>".
 type Named struct {
-	ID  string
-	Src Source
+	ID      string
+	BareIDs bool
+	Src     Source
 }
 
-// Merge returns one source out of several providers (ADR 0040). The first is the default provider: its plans,
-// free tier and exchange rate are the snapshot's, and its models keep their bare ids, so every pool written
-// before providers existed still resolves. The models of any other provider are listed as "<provider>/<id>".
-//
-// A secondary provider that cannot be reached does not fail the refresh: its models from the last good fetch
-// stay, so one flaky upstream does not take its presets out of the ranking. If the first one fails, the refresh
-// fails, as it always did.
-func Merge(first Named, others ...Named) Source {
-	return &merged{first: first, others: others, last: map[string]map[string]*Model{}}
+// Merge returns one source out of any number of providers. Every provider is
+// treated equally: a provider that cannot be reached keeps the models of its
+// last good fetch so one flaky upstream never takes down other providers.
+// Fetch only returns an error if zero providers succeeded and no cached models
+// exist.
+func Merge(sources ...Named) Source {
+	return &merged{
+		sources: sources,
+		last:    map[string]*Snapshot{},
+	}
 }
 
 type merged struct {
-	first  Named
-	others []Named
-	mu     sync.Mutex
-	last   map[string]map[string]*Model // provider -> models of its last good fetch, already qualified
+	sources []Named
+	mu      sync.Mutex
+	last    map[string]*Snapshot // provider ID -> last good snapshot (models already qualified)
 }
 
 func (m *merged) Fetch(ctx context.Context) (*Snapshot, error) {
-	snap, err := m.first.Src.Fetch(ctx)
-	if err != nil {
-		return nil, err
+	out := &Snapshot{
+		Models:  map[string]*Model{},
+		Plans:   map[string][]Plan{},
+		Tiers:   map[string]FreeTier{},
+		USDIDR:  DefaultUSDIDR,
+		Fetched: time.Now(),
 	}
-	for _, mod := range snap.Models {
-		if mod.Provider == "" {
-			mod.Provider = m.first.ID
-		}
+	if len(m.sources) == 0 {
+		return out, nil
 	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, o := range m.others {
-		var models map[string]*Model
-		if s, err := o.Src.Fetch(ctx); err == nil {
-			models = qualify(o.ID, s.Models)
-			m.last[o.ID] = models
+
+	var (
+		okCount int
+		errs    []string
+	)
+	for _, n := range m.sources {
+		s, err := n.Src.Fetch(ctx)
+		if err == nil {
+			okCount++
+			q := qualifySnapshot(n.ID, n.BareIDs, s)
+			m.last[n.ID] = q
+			mergeInto(out, n.ID, q)
 		} else {
-			models = m.last[o.ID]
-		}
-		for id, mod := range models {
-			if _, taken := snap.Models[id]; !taken {
-				snap.Models[id] = mod
+			errs = append(errs, fmt.Sprintf("%s: %v", n.ID, err))
+			if prev, ok := m.last[n.ID]; ok {
+				out.Degraded = true
+				mergeInto(out, n.ID, prev)
 			}
 		}
 	}
-	return snap, nil
+	if okCount == 0 && len(out.Models) == 0 {
+		return nil, fmt.Errorf("all providers failed (%s)", strings.Join(errs, "; "))
+	}
+	if okCount < len(m.sources) {
+		out.Degraded = true
+	}
+	return out, nil
 }
 
-// qualify re-keys a provider's models under "<provider>/<id>".
-func qualify(provider string, in map[string]*Model) map[string]*Model {
-	out := make(map[string]*Model, len(in))
-	for id, m := range in {
-		cp := *m
-		cp.ID = provider + "/" + id
-		cp.Provider = provider
-		if cp.UpstreamModel == "" {
-			cp.UpstreamModel = id
-		}
-		if cp.FreeSibling != "" {
-			cp.FreeSibling = provider + "/" + cp.FreeSibling
-		}
-		out[cp.ID] = &cp
+func qualifySnapshot(provider string, bare bool, s *Snapshot) *Snapshot {
+	cp := &Snapshot{
+		Models:  make(map[string]*Model, len(s.Models)),
+		Plans:   map[string][]Plan{},
+		Tiers:   map[string]FreeTier{},
+		USDIDR:  s.USDIDR,
+		Fetched: s.Fetched,
 	}
-	return out
+	for id, m := range s.Models {
+		mc := *m
+		mc.Provider = provider
+		if mc.UpstreamModel == "" {
+			mc.UpstreamModel = id
+		}
+		if !bare {
+			mc.ID = provider + "/" + id
+			if mc.FreeSibling != "" && !strings.Contains(mc.FreeSibling, "/") {
+				mc.FreeSibling = provider + "/" + mc.FreeSibling
+			}
+		}
+		cp.Models[mc.ID] = &mc
+	}
+	for pid, plans := range s.Plans {
+		if pid == "" {
+			pid = provider
+		}
+		cp.Plans[pid] = append([]Plan(nil), plans...)
+	}
+	for pid, tier := range s.Tiers {
+		if pid == "" {
+			pid = provider
+		}
+		cp.Tiers[pid] = tier
+	}
+	return cp
+}
+
+func mergeInto(dst *Snapshot, provider string, src *Snapshot) {
+	if src == nil {
+		return
+	}
+	for id, mod := range src.Models {
+		if _, taken := dst.Models[id]; !taken {
+			dst.Models[id] = mod
+		}
+	}
+	for pid, plans := range src.Plans {
+		if len(plans) > 0 {
+			dst.Plans[pid] = plans
+		}
+	}
+	for pid, tier := range src.Tiers {
+		dst.Tiers[pid] = tier
+	}
+	if src.USDIDR > 0 && dst.USDIDR == DefaultUSDIDR {
+		dst.USDIDR = src.USDIDR
+	}
 }
