@@ -52,7 +52,7 @@ type Server struct {
 
 	smu   sync.Mutex
 	spend map[string]*daySpend
-	// presetSpend is what each preset has cost today, in rupiah, for the daily cap (ADR 0043). Keyed client + NUL + preset.
+	// presetSpend is what each model name has cost today, in USD, for the daily cap (ADR 0043). Keyed client + NUL + name.
 	presetSpend map[string]*daySpend
 
 	Inflight  atomic.Int64
@@ -198,7 +198,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request, cl *config.C
 	var data []item
 	for _, n := range presets {
 		sh := cl.Names[n]
-		// The pool is the owner's list plus the free and promo models added on its own (ADR 0022): that is
+		// The pool is the owner's explicit list of models for this name: that is
 		// what can answer, so that is what the preset advertises.
 		pool := s.rt.Pool(cl.Name, n)
 		if len(pool) == 0 {
@@ -268,10 +268,9 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request, cl *config.C
 
 // ---- request body handling ----
 
-// pricing is what a model costs, in the shape a client reads: Rupiah per 1M
-// tokens, in the micro-Rupiah unit the rest of the API uses. A model that is
-// free has no price; a model that is priced per unit (an image, a second of
-// audio) carries its lines instead of token prices.
+// pricing is what a model costs, in the shape a client reads: USD per 1M
+// tokens. A model that is free has no price; a model that is priced per unit
+// (an image, a second of audio) carries its lines instead of token prices.
 type pricing struct {
 	Currency   string   `json:"currency"`
 	Unit       string   `json:"unit"`
@@ -1173,7 +1172,7 @@ func (s *Server) addSpend(client string, v float64) {
 
 func presetKey(client, preset string) string { return client + "\x00" + preset }
 
-// presetSpentToday is what one preset has cost since local midnight, in rupiah. The first call of a day (or after a
+// presetSpentToday is what one model name has cost since local midnight, in USD. The first call of a day (or after a
 // restart) reads the request log; after that the counter follows every finished request.
 func (s *Server) presetSpentToday(client, preset string) float64 {
 	day := s.Now().Format("2006-01-02")

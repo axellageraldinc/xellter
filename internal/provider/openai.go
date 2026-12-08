@@ -46,8 +46,37 @@ func (openaiAdapter) ClassifyError(status int, body []byte, hdr http.Header) Err
 	return ClassifyHTTP(status, body, hdr)
 }
 
-func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn Conn) (*catalog.Snapshot, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinV1Base(conn.BaseURL, a.DefaultBaseURL(), "/v1/models"), nil)
+type openAIModelRow struct {
+	ID                       string   `json:"id"`
+	OwnedBy                  string   `json:"owned_by"`
+	ContextLength            int      `json:"context_length"`
+	Endpoints                []string `json:"endpoints"`
+	Protocols                []string `json:"protocols"`
+	ToolCall                 *bool    `json:"tool_call"`
+	Reasoning                bool     `json:"reasoning"`
+	EffortLevels             []string `json:"effort_levels"`
+	SupportedReasoningLevels []string `json:"supported_reasoning_levels"`
+	EffortToggle             bool     `json:"effort_toggle"`
+	ReasoningToggle          bool     `json:"reasoning_toggle"`
+	Modalities               *struct {
+		Input []string `json:"input"`
+	} `json:"modalities"`
+	Pricing *struct {
+		Free       bool    `json:"free"`
+		Input      float64 `json:"input"`
+		Output     float64 `json:"output"`
+		CacheRead  float64 `json:"cache_read"`
+		CacheWrite float64 `json:"cache_write"`
+		Lines      []struct {
+			Unit    string  `json:"unit"`
+			Variant string  `json:"variant"`
+			USD     float64 `json:"usd"`
+		} `json:"lines"`
+	} `json:"pricing"`
+}
+
+func (a openaiAdapter) fetchModelsPath(ctx context.Context, hc *http.Client, conn Conn, path string) ([]openAIModelRow, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinV1Base(conn.BaseURL, a.DefaultBaseURL(), path), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -64,50 +93,37 @@ func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn C
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("GET /v1/models: HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
 	}
 	var payload struct {
-		Data []struct {
-			ID                       string   `json:"id"`
-			OwnedBy                  string   `json:"owned_by"`
-			ContextLength            int      `json:"context_length"`
-			Endpoints                []string `json:"endpoints"`
-			Protocols                []string `json:"protocols"`
-			ToolCall                 *bool    `json:"tool_call"`
-			Reasoning                bool     `json:"reasoning"`
-			EffortLevels             []string `json:"effort_levels"`
-			SupportedReasoningLevels []string `json:"supported_reasoning_levels"`
-			EffortToggle             bool     `json:"effort_toggle"`
-			ReasoningToggle          bool     `json:"reasoning_toggle"`
-			Modalities               *struct {
-				Input []string `json:"input"`
-			} `json:"modalities"`
-			Pricing *struct {
-				Free       bool    `json:"free"`
-				Input      float64 `json:"input"`
-				Output     float64 `json:"output"`
-				CacheRead  float64 `json:"cache_read"`
-				CacheWrite float64 `json:"cache_write"`
-				Lines      []struct {
-					Unit    string  `json:"unit"`
-					Variant string  `json:"variant"`
-					USD     float64 `json:"usd"`
-				} `json:"lines"`
-			} `json:"pricing"`
-		} `json:"data"`
+		Data []openAIModelRow `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&payload); err != nil {
 		return nil, err
 	}
+	return payload.Data, nil
+}
+
+func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn Conn) (*catalog.Snapshot, error) {
+	rows, err := a.fetchModelsPath(ctx, hc, conn, "/v1/models")
+	if err != nil {
+		return nil, err
+	}
 	snap := &catalog.Snapshot{
-		Models:  make(map[string]*catalog.Model, len(payload.Data)),
+		Models:  make(map[string]*catalog.Model, len(rows)),
 		Fetched: time.Now(),
 	}
-	for _, r := range payload.Data {
+	addRow := func(r openAIModelRow, fallbackEP string, fallbackProtos []string) {
 		if r.ID == "" {
-			continue
+			return
 		}
-		ep, protos := inferOpenAIModel(r.ID)
+		if _, taken := snap.Models[r.ID]; taken {
+			return
+		}
+		ep, protos := fallbackEP, fallbackProtos
+		if ep == "" {
+			ep, protos = inferOpenAIModel(r.ID)
+		}
 		if len(r.Endpoints) > 0 && r.Endpoints[0] != "" {
 			ep = r.Endpoints[0]
 			if ep != "chat" {
@@ -171,7 +187,31 @@ func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn C
 				m.Reasoning = p.reasoning
 			}
 		}
+		if !m.Free && m.InUSD == 0 && m.OutUSD == 0 && !m.HasPaidLines() {
+			m.Free = true
+		}
 		snap.Models[m.ID] = m
+	}
+	for _, r := range rows {
+		addRow(r, "", nil)
+	}
+	// Optional modality-filtered listings for OpenAI-compatible gateways that
+	// omit systemone or embedding models from the default /v1/models response.
+	for _, side := range []struct {
+		query  string
+		ep     string
+		protos []string
+	}{
+		{"systemone", "systemone", []string{string(ProtoSystemOne)}},
+		{"embedding", "embeddings", []string{string(ProtoEmbeddings)}},
+	} {
+		extra, err := a.fetchModelsPath(ctx, hc, conn, "/v1/models?modality="+side.query)
+		if err != nil {
+			continue
+		}
+		for _, r := range extra {
+			addRow(r, side.ep, side.protos)
+		}
 	}
 	return snap, nil
 }

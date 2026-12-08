@@ -102,15 +102,15 @@ func TestAFirstByteTimeoutIsLoggedAsATimeout(t *testing.T) {
 	}
 }
 
-// A preset advertises its whole pool, the free models xellter added included, not only the owner's list.
-func TestModelsAdvertiseTheWholePool(t *testing.T) {
+// A model name advertises only the models explicitly in its pool.
+func TestModelsAdvertiseTheExplicitPool(t *testing.T) {
 	e := setup(t, nil)
 	resp, body := e.get(t, "xl-direct", "/v1/models/text")
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d: %s", resp.StatusCode, body)
 	}
-	if strings.Contains(body, "over 1 models") {
-		t.Fatalf("the preset lists only the owner's one model, not the free ones added to its pool: %s", body)
+	if !strings.Contains(body, "over 1 models") {
+		t.Fatalf("expected only the owner's 1 explicit model in the pool: %s", body)
 	}
 }
 

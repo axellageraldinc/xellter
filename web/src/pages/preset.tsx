@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Brain, Check, ChevronDown, Pencil, Search, Sparkles, Trash2 } from 'lucide-react'
+import { Brain, Check, ChevronDown, Pencil, Search, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { CatalogMix, CatalogRow, NameView } from '@/lib/types'
 import { ctx, money, secs } from '@/lib/format'
@@ -25,7 +25,7 @@ import { BillingBadge } from '@/components/billing-badge'
 import { OutHistory, OutOfServiceList } from '@/components/model-health'
 
 const PRESETS = [
-  { value: 'cheapest', label: 'Cheapest', help: 'Price only: input, output, cache and promos.' },
+  { value: 'cheapest', label: 'Cheapest', help: 'Price only: lowest USD cost per request first (free $0 models lead).' },
   { value: 'balanced', label: 'Balanced', help: 'Half price, half quality from the public leaderboards.' },
   { value: 'best_quality', label: 'Best Quality', help: 'The benchmark of this category only.' },
   { value: 'fastest', label: 'Fastest', help: 'The wait for the first token seen in recent traffic, then price. A model nobody has used yet counts as average.' },
@@ -58,9 +58,7 @@ export function NameCard({
 }) {
   const [preset, setPreset] = React.useState(item.preset)
   const [models, setModels] = React.useState<string[]>(item.models)
-  const [excluded, setExcluded] = React.useState<string[]>(item.excluded ?? [])
   const [sticky, setSticky] = React.useState(item.sticky)
-  const [autoAdd, setAutoAdd] = React.useState(item.auto_add)
   const [cap, setCap] = React.useState(item.daily_cap_usd ? String(item.daily_cap_usd) : '')
   const [picking, setPicking] = React.useState(false)
   const [renaming, setRenaming] = React.useState(false)
@@ -69,9 +67,7 @@ export function NameCard({
   const dirty =
     preset !== item.preset ||
     sticky !== item.sticky ||
-    autoAdd !== item.auto_add ||
     (Number(cap) || 0) !== (item.daily_cap_usd || 0) ||
-    [...excluded].sort().join('\n') !== [...(item.excluded ?? [])].sort().join('\n') ||
     models.length !== item.models.length ||
     [...models].sort().join('\n') !== [...item.models].sort().join('\n')
   const ranking = item.ranking
@@ -88,10 +84,8 @@ export function NameCard({
     setPreset(item.preset)
     setModels(item.models)
     setSticky(item.sticky)
-    setAutoAdd(item.auto_add)
     setCap(item.daily_cap_usd ? String(item.daily_cap_usd) : '')
-    setExcluded(item.excluded ?? [])
-  }, [item.preset, item.models, item.sticky, item.auto_add, item.excluded, item.daily_cap_usd])
+  }, [item.preset, item.models, item.sticky, item.daily_cap_usd])
 
   async function save() {
     try {
@@ -104,9 +98,7 @@ export function NameCard({
           category: item.category,
           preset,
           models,
-          excluded,
           sticky,
-          auto_add: autoAdd,
           daily_cap_usd: Math.max(0, Number(cap) || 0),
         },
       })
@@ -145,9 +137,7 @@ export function NameCard({
               {dirty && <Badge tone="warning">unsaved</Badge>}
             </CardTitle>
             <div className="mt-0.5 text-xs text-text-muted">
-              {item.label} · {models.length} in the pool
-              {item.auto_models.length > 0 && ` · ${item.auto_models.length} added automatically`} ·{' '}
-              {candidates.length} serving
+              {item.label} · {models.length} in the pool · {candidates.length} serving
             </div>
           </div>
         </div>
@@ -211,24 +201,6 @@ export function NameCard({
           />
         </div>
 
-        {/* Whether free and discounted models join the pool on their own. */}
-        <div className="flex items-start justify-between gap-4 rounded-md border border-border bg-surface-muted/40 px-3 py-2.5">
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-text-secondary">Add free models automatically</div>
-            <div className="mt-0.5 text-xs text-text-muted">
-              {autoAdd
-                ? 'Free models and models on promo join this pool while they last.'
-                : 'Only the models you tick are routed. Free and promo models are never added.'}
-            </div>
-          </div>
-          <Switch
-            checked={autoAdd}
-            onCheckedChange={setAutoAdd}
-            aria-label="Add free models automatically"
-            title={autoAdd ? 'Automatic additions are on' : 'Automatic additions are off'}
-          />
-        </div>
-
         {/* A daily spend ceiling in USD. Empty is no limit; at the cap the preset answers 429 until midnight. */}
         <div className="flex items-start justify-between gap-4 rounded-md border border-border bg-surface-muted/40 px-3 py-2.5">
           <div className="min-w-0">
@@ -254,41 +226,6 @@ export function NameCard({
             />
           </div>
         </div>
-
-        {/* The models that are free or discounted and that xellter put in the
-            pool by itself. They come and go on their own. */}
-        {(item.auto_models.length > 0 || item.excluded_models?.length > 0) && (
-          <div className="rounded-md border border-accent/25 bg-accent-soft/50 px-3 py-2.5">
-            <div className="flex items-center gap-2">
-              <Sparkles className="size-3.5 shrink-0 text-accent-text" />
-              <span className="text-xs font-medium text-accent-text">
-                {item.auto_models.length} free or discounted model
-                {item.auto_models.length === 1 ? '' : 's'} added automatically
-              </span>
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-1">
-              {item.auto_models.map((m) => (
-                <span key={m} className="mono rounded-sm bg-surface px-1.5 py-0.5 text-[11px] text-text-secondary">
-                  {m}
-                </span>
-              ))}
-            </div>
-            {item.excluded_models?.length > 0 && (
-              <div className="mt-2 border-t border-accent/20 pt-2">
-                <div className="text-xs text-text-muted">
-                  {item.excluded_models.length} removed on purpose, so they are not added again:
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {item.excluded_models.map((m) => (
-                    <span key={m} className="mono rounded-sm bg-surface px-1.5 py-0.5 text-[11px] text-text-muted line-through">
-                      {m}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
 
         <div>
           <div className="mb-2 text-xs font-semibold tracking-wide text-text-muted uppercase">
@@ -366,11 +303,9 @@ export function NameCard({
           client={client}
           item={item}
           selected={models}
-          excluded={excluded}
           onClose={() => setPicking(false)}
-          onSave={(next, nextExcluded) => {
+          onSave={(next) => {
             setModels(next)
-            setExcluded(nextExcluded)
             setPicking(false)
           }}
         />
@@ -398,31 +333,23 @@ function ModelPicker({
   client,
   item,
   selected,
-  excluded,
   onClose,
   onSave,
 }: {
   client: string
   item: NameView
   selected: string[]
-  excluded: string[]
   onClose: () => void
-  onSave: (models: string[], excluded: string[]) => void
+  onSave: (models: string[]) => void
 }) {
   const [rows, setRows] = React.useState<CatalogRow[] | null>(null)
   const [mix, setMix] = React.useState<CatalogMix | null>(null)
   const [draft, setDraft] = React.useState<string[]>(selected)
-  const [out, setOut] = React.useState<string[]>(excluded)
-  const auto = React.useMemo(() => new Set([...item.free_models, ...item.auto_models, ...excluded]), [item.free_models, item.auto_models, excluded])
-  const isOn = (id: string) => draft.includes(id) || (auto.has(id) && !out.includes(id))
+  const isOn = (id: string) => draft.includes(id)
   const setMany = (ids: string[], on: boolean) => {
     setDraft((d) => {
       const rest = d.filter((x) => !ids.includes(x))
-      return on ? [...rest, ...ids.filter((id) => !auto.has(id))] : rest
-    })
-    setOut((o) => {
-      const rest = o.filter((x) => !ids.includes(x))
-      return on ? rest : [...rest, ...ids.filter((id) => auto.has(id))]
+      return on ? [...rest, ...ids] : rest
     })
   }
   const [query, setQuery] = React.useState('')
@@ -580,7 +507,6 @@ function ModelPicker({
                                 </div>
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     {m.callable && <BillingBadge billing={m.billing} />}
-                                    {m.promo_off > 0 && <Badge tone="warning">promo −{Math.round(m.promo_off)}%</Badge>}
                                     {!m.callable && <Badge tone="danger">no key may call it</Badge>}
                                     {m.provider && (
                                       <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
@@ -610,11 +536,11 @@ function ModelPicker({
           )}
         </DialogBody>
         <DialogFooter>
-          <span className="mr-auto text-xs text-text-muted">{draft.length + [...auto].filter((id) => !out.includes(id) && !draft.includes(id)).length} models ticked</span>
+          <span className="mr-auto text-xs text-text-muted">{draft.length} models ticked</span>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={() => onSave(draft, out)}>
+          <Button variant="primary" onClick={() => onSave(draft)}>
             Use these models
           </Button>
         </DialogFooter>

@@ -62,8 +62,7 @@ type Router struct {
 	rankings atomic.Pointer[map[string]*rank.Ranking]
 	computed atomic.Int64 // unix ms of the last Recompute
 
-	// pools is the effective pool of every preset: the models the owner ticked
-	// plus the free and promo models xellter added (ADR 0022). It is rebuilt
+	// pools is the explicit model pool of every model name. It is rebuilt
 	// with the rankings, so the request path never recomputes it.
 	poolsMu sync.RWMutex
 	pools   map[string][]string
@@ -164,8 +163,7 @@ func (r *Router) Recompute(now time.Time) {
 	r.stickyMu.Unlock()
 }
 
-// Pool is the models a preset can serve right now: the owner's list plus the free and promo models xellter
-// added on its own (ADR 0022).
+// Pool is the models a model name can serve right now.
 func (r *Router) Pool(client, preset string) []string { return r.effectivePool(client, preset) }
 
 // effectivePool returns the cached pool of a preset.
@@ -203,8 +201,7 @@ func (r *Router) Models(cl *config.Client) (presets []string, real []string) {
 		return
 	}
 	// A client may always name a model that is in one of its own model-name pools: that is how a caller pins a
-	// concrete model without a separate allow list. The pool includes the free and promo models xellter
-	// added on its own (ADR 0022).
+	// concrete model without a separate allow list.
 	own := map[string]bool{}
 	for name := range cl.Names {
 		for _, id := range r.effectivePool(cl.Name, name) {

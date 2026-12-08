@@ -19,14 +19,14 @@ func twoProviders(t *testing.T) (*env, *fake) {
 			config.ProviderKey{Name: "solo-k", KeyEnv: "KEY_SOLO"},
 		)
 		c.Providers = append(c.Providers, config.Provider{
-			ID: "alt", Type: "kenari", BaseURL: alt.srv.URL, UserAgent: "test",
+			ID: "alt", Type: "openai", BaseURL: alt.srv.URL, UserAgent: "test",
 			Keys: []config.ProviderKey{{Name: "multi-a", KeyEnv: "ALT_KEY_MULTI"}},
 		})
 		c.Clients = append(c.Clients,
 			config.Client{Name: "multi", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-multi"),
 				Names: map[string]config.ModelName{
-					"own":   {Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}, Excluded: noAuto},
-					"other": {Category: "chat", Preset: "cheapest", Models: []string{"alt/cheap-b"}, Excluded: noAuto},
+					"own":   {Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}},
+					"other": {Category: "chat", Preset: "cheapest", Models: []string{"alt/cheap-b"}},
 				}},
 			config.Client{Name: "solo", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-solo"),
 				Names: map[string]config.ModelName{"other": {Category: "chat", Preset: "cheapest", Models: []string{"alt/cheap-b"}}}},
@@ -52,9 +52,6 @@ func lastFor(f *fake, model string) call {
 	}
 	return call{}
 }
-
-// noAuto unticks the free and discounted models of both providers, so a preset routes over what it lists.
-var noAuto = []string{"free-a:free", "promo-d", "alt/free-a:free", "alt/promo-d"}
 
 const hi = `{"messages":[{"role":"user","content":"hi"}]}`
 
@@ -96,11 +93,11 @@ func TestAKeyOfAnotherProviderIsNotUsed(t *testing.T) {
 	alt := newFake(t)
 	e := setupWith(t, func(c *config.Config) {
 		c.Providers = append(c.Providers, config.Provider{
-			ID: "alt", Type: "kenari", BaseURL: alt.srv.URL, UserAgent: "test",
+			ID: "alt", Type: "openai", BaseURL: alt.srv.URL, UserAgent: "test",
 		})
 		c.Clients = append(c.Clients,
 			config.Client{Name: "solo", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-solo"),
-				Names: map[string]config.ModelName{"other": {Category: "chat", Preset: "cheapest", Models: []string{"alt/cheap-b"}}}},
+				Names: map[string]config.ModelName{"other": {Category: "chat", Preset: "cheapest", Models: []string{"alt/cheap-b", "free-a:free"}}}},
 		)
 	}, nil)
 	resp, body := e.post(t, "xl-solo", "/v1/chat/completions", strings.Replace(hi, "{", `{"model":"other",`, 1))

@@ -51,9 +51,6 @@ export type ProviderOption = {
   models: number
   keys: number
   key_rows?: KeyRow[]
-  account_key_configured?: boolean
-  supports_account_key?: boolean
-  account?: Account
   usage_24h?: ProviderUsageRow
   usage_30d?: ProviderUsageRow
 }
@@ -61,8 +58,6 @@ export type ProviderOption = {
 export type ProvidersResponse = {
   providers: ProviderOption[]
   types: string[]
-  display_currency?: 'USD' | 'IDR'
-  usd_idr?: number
 }
 
 export type Candidate = {
@@ -99,11 +94,6 @@ export type NameView = {
   preset: Preset
   preset_label: string
   models: string[]
-  auto_models: string[]
-  free_models: string[]
-  excluded_models: string[]
-  excluded: string[]
-  auto_add: boolean
   sticky: boolean
   daily_cap_usd: number
   spent_today_usd: number
@@ -199,9 +189,6 @@ export type Overview = {
   accounts: Account[]
   providers: ProviderOption[]
   provider_types?: string[]
-  display_currency?: 'USD' | 'IDR'
-  usd_idr?: number
-  account_keys: { provider: string; configured: boolean; env: string }[]
   catalog?: { models: number; degraded: boolean }
   clients: ClientRow[]
 }
@@ -214,8 +201,6 @@ export type ClientDetail = {
   presets: Option[]
   categories: CategoryOption[]
   computed_at: string
-  display_currency?: 'USD' | 'IDR'
-  usd_idr?: number
   routing: {
     rank_refresh_minutes: number
     top_models: number
@@ -246,8 +231,6 @@ export type CatalogRow = {
   lines?: { unit: string; variant: string; usd: number }[]
   ref_cost_usd: number
   ref_cost_known: boolean
-  promo_off: number
-  promo_ends?: string
   sunset_at?: string
   subscriber_only: boolean
   provider: string
@@ -312,8 +295,6 @@ export type UsageCall = {
 
 export type Usage = {
   level: 'client' | 'preset' | 'model'
-  display_currency?: 'USD' | 'IDR'
-  usd_idr?: number
   rows: UsageRow[]
   calls: UsageCall[]
   totals: {

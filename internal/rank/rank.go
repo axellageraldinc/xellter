@@ -87,7 +87,7 @@ func (in Inputs) topSize() int {
 type Candidate struct {
 	Model       string   `json:"model"`
 	Score       float64  `json:"score"`
-	CostUSD     float64  `json:"cost_usd"` // one reference request in USD, promo applied
+	CostUSD     float64  `json:"cost_usd"` // one reference request in USD
 	ListCostUSD float64  `json:"list_cost_usd"`
 	Billing     string   `json:"billing"` // free | plan | balance
 	Bench       float64  `json:"bench"`
@@ -121,43 +121,9 @@ type Ranking struct {
 // Key is the map key of a client's preset ranking.
 func Key(client, preset string) string { return client + "/" + preset }
 
-// AutoPool is the set of models xellter adds to a preset on its own: every
-// free model of the category and every model whose promo is running right now
-// (ADR 0022). They are in the pool whether the owner ticked them or not, and
-// they leave it again on their own: a promo that ends, or a model that its provider
-// drops from its catalog, is out of every pool at the next ranking.
-//
-// Only models with a configured provider key are added, and models that sunset
-// within routing.avoid_sunset_days are left out.
-func AutoPool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, cl *config.Client, category string, now time.Time) []string {
-	if snap == nil || cl == nil {
-		return nil
-	}
-	avoid := time.Duration(cfg.Routing.AvoidSunsetDays) * 24 * time.Hour
-	out := []string{}
-	for _, id := range snap.IDs() {
-		m := snap.Models[id]
-		if m == nil || !endpointMatches(m, category) {
-			continue
-		}
-		if !m.Free && !m.PromoActive(now, 0) {
-			continue
-		}
-		if m.SunsetAt != nil && m.SunsetAt.Sub(now) < avoid {
-			continue
-		}
-		if !callableBy(pool, cl, m) {
-			continue
-		}
-		out = append(out, id)
-	}
-	return out
-}
-
-// EffectivePool is the pool a preset really routes over: the models the owner
-// ticked, plus the free and promo models of the category (ADR 0022). The
-// owner's models come first and keep their order; the added ones follow.
-func EffectivePool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, cl *config.Client, sh config.ModelName, now time.Time) []string {
+// EffectivePool is the pool a model name routes over: the explicit list of models
+// the owner ticked, deduplicated and in order.
+func EffectivePool(_ *config.Config, _ *catalog.Snapshot, _ *upstream.Pool, _ *config.Client, sh config.ModelName, _ time.Time) []string {
 	out := make([]string, 0, len(sh.Models))
 	seen := map[string]bool{}
 	for _, id := range sh.Models {
@@ -168,46 +134,7 @@ func EffectivePool(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Po
 		seen[id] = true
 		out = append(out, id)
 	}
-	for _, id := range AutoPoolFor(cfg, snap, pool, cl, sh, now) {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
 	return out
-}
-
-// AutoPoolFor is AutoPool without the models the owner unticked in this preset
-// (Preset.Excluded, ADR 0035).
-func AutoPoolFor(cfg *config.Config, snap *catalog.Snapshot, pool *upstream.Pool, cl *config.Client, sh config.ModelName, now time.Time) []string {
-	if !sh.IsAutoAdd() {
-		return []string{}
-	}
-	skip := map[string]bool{}
-	for _, id := range sh.Excluded {
-		skip[strings.TrimSpace(id)] = true
-	}
-	out := []string{}
-	for _, id := range AutoPool(cfg, snap, pool, cl, sh.Category, now) {
-		if !skip[id] {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
-// callableBy reports whether any key may call the model.
-func callableBy(pool *upstream.Pool, cl *config.Client, m *catalog.Model) bool {
-	if m.IsLocal() { // needs no provider key (ADR 0033)
-		return true
-	}
-	for _, k := range pool.ClientKeys(cl.Name) {
-		if k.Offers(m) {
-			return true
-		}
-	}
-	return false
 }
 
 // All computes the ranking of every preset of every client.
@@ -252,7 +179,7 @@ const MixMinRequests = 20
 // Known reports whether the sample is large enough to price a model with.
 func (x Mix) Known() bool { return x.Requests >= MixMinRequests && x.InTok+x.OutTok > 0 }
 
-// MixCost is the price in IDR of one average request of this client on the model, at the prices in effect now.
+// MixCost is the price in USD of one average request of this client on the model, at the prices in effect now.
 // It is RefCost with the client's own token averages instead of the reference request, so two models can be
 // compared on what this client would actually pay. The bool is false when the mix is too small or the catalog
 // publishes no price.
@@ -275,8 +202,8 @@ func MixCost(m *catalog.Model, x Mix, now time.Time) (float64, bool) {
 	return ((inTok-cachedTok)*in + cachedTok*cached + outTok*out) / 1e6, true
 }
 
-// RefCost is the price in IDR of one reference request of a category at the prices in effect now, with a
-// running promo applied. The bool is false when the catalog publishes no usable price.
+// RefCost is the price in USD of one reference request of a category at the prices in effect now.
+// The bool is false when the catalog publishes no usable price.
 func RefCost(m *catalog.Model, category string, now time.Time) (float64, bool) {
 	if m.Free {
 		return 0, true
@@ -362,12 +289,6 @@ type scored struct {
 	source   string
 	flags    []string
 	score    float64
-	// freeOrPromo marks a model that is free or discounted right now. It is
-	// never left out for want of quality evidence (ADR 0022).
-	freeOrPromo bool
-	// autoAdded marks a model xellter put in the pool on its own, because the
-	// owner did not tick it.
-	autoAdded bool
 	// wait is the measured wait for the first token in this preset (ms, failures included); waitKnown says it exists.
 	wait      float64
 	waitKnown bool
@@ -383,10 +304,6 @@ func One(in Inputs, cl *config.Client, name string, sh config.ModelName) *Rankin
 
 	seen := map[string]bool{}
 	var pool []*scored
-	own := map[string]bool{}
-	for _, id := range sh.Models {
-		own[strings.TrimSpace(id)] = true
-	}
 	for _, id := range EffectivePool(in.Cfg, in.Snap, in.Pool, cl, sh, in.Now) {
 		if seen[id] {
 			continue
@@ -411,24 +328,11 @@ func One(in Inputs, cl *config.Client, name string, sh config.ModelName) *Rankin
 			continue
 		}
 		s := &scored{m: m, billing: billing}
-		// A model that is free or discounted is never left out for want of quality
-		// evidence, whether the owner ticked it or xellter added it (ADR 0022).
-		s.freeOrPromo = m.Free || m.PromoActive(in.Now, 0)
-		s.autoAdded = !own[id]
-		if s.autoAdded {
-			if m.Free {
-				s.flags = append(s.flags, "free (added automatically)")
-			} else {
-				s.flags = append(s.flags, fmt.Sprintf("promo −%d%% (added automatically)", int(math.Round(m.Promo.PercentOff))))
-			}
-		}
 		s.listCost, s.costOK = RefCost(m, sh.Category, in.Now)
 		s.cost = s.listCost
 		if m.Free {
 			s.cost, s.costOK = 0, true
 		}
-		// A plan-covered model is priced at its promo-effective rate: that is what the provider deducts from the
-		// plan balance. It is not zero, because the plan budget is finite.
 		pool = append(pool, s)
 	}
 	if len(pool) == 0 {
@@ -460,10 +364,6 @@ func One(in Inputs, cl *config.Client, name string, sh config.ModelName) *Rankin
 	default:
 		orderBalanced(r, pool, top)
 	}
-	// The owner's rule: every free and discounted model of the category serves,
-	// in every preset, whatever the optimization said (ADR 0022). A model that
-	// the list had no room for takes the place of the lowest-ranked paid one.
-	ensureSpecial(r, pool, top)
 	// Whatever the optimization left out is reported with a reason, so "why is this model not serving?" is
 	// always answerable from the panel. A model that was merely pushed out by the list size is a *reserve*: the
 	// router promotes it when a model above it is evicted (ADR 0020).
@@ -643,76 +543,12 @@ func orderBalanced(r *Ranking, pool []*scored, top int) {
 	emit(r, take(&pool, top), "balanced: 50% cost, 50% quality")
 }
 
-// ensureSpecial makes sure a free or discounted model is never thrown out of
-// the pool (ADR 0022). A model that is free or on offer is in the pool of every
-// preset of its category, whether the owner ticked it or not, and no rule of
-// the optimization may drop it: a missing leaderboard row and a below-median
-// score are both reasons to serve it last, never reasons to leave it out.
-//
-// The model stays in the pool: the router serves the top list first and the
-// reserve after it, so a free model that did not win a place is still used.
-func ensureSpecial(r *Ranking, pool []*scored, top int) {
-	for _, s := range pool {
-		if !s.freeOrPromo {
-			continue
-		}
-		rejected := false
-		for _, x := range r.Rejected {
-			if x.Model == s.m.ID {
-				rejected = true
-				break
-			}
-		}
-		if rejected {
-			// The model is in the pool, so it is not rejected: the reason is replaced
-			// by one that says it is served last rather than left out.
-			r.Rejected = removeRejected(r.Rejected, s.m.ID)
-			r.Unranked = removeString(r.Unranked, s.m.ID)
-		}
-	}
-}
-
-// removeRejected drops one model from the rejected list.
-func removeRejected(list []Rejected, model string) []Rejected {
-	out := list[:0]
-	for _, x := range list {
-		if x.Model != model {
-			out = append(out, x)
-		}
-	}
-	return out
-}
-
-// removeString drops one entry from a list of names.
-func removeString(list []string, name string) []string {
-	out := list[:0]
-	for _, s := range list {
-		if s != name {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // orderQuality ranks on the benchmark alone. A model with no quality evidence cannot be ranked on quality, so
 // it is reported as unranked instead of being given a made-up number. There is a floor: a model below the
 // pool's median quality is not offered, because "best quality" that includes the worst model is not best.
-//
-// A free or discounted model is never rejected for want of evidence or for a
-// below-median score: ensureSpecial puts it in the list either way (ADR 0022).
 func orderQuality(r *Ranking, pool []*scored, top int) {
 	var ranked, unranked []*scored
 	for _, s := range pool {
-		if s.freeOrPromo {
-			if s.source == "none" {
-				// It is served because it is free or on offer, but the panel still says
-				// that nothing is known about its quality.
-				s.flags = append(s.flags, "no quality evidence")
-			}
-			s.score = s.bench
-			ranked = append(ranked, s)
-			continue
-		}
 		if s.source == "none" {
 			unranked = append(unranked, s)
 			continue
@@ -731,7 +567,7 @@ func orderQuality(r *Ranking, pool []*scored, top int) {
 	floor := median(ranked)
 	var kept []*scored
 	for _, s := range ranked {
-		if s.bench < floor && !s.freeOrPromo {
+		if s.bench < floor {
 			r.Rejected = append(r.Rejected, Rejected{s.m.ID, fmt.Sprintf("quality %.2f below the pool median %.2f", s.bench, floor)})
 			continue
 		}

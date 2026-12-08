@@ -111,13 +111,12 @@ func TestUnknownEndpointDoesNotReachTheModel(t *testing.T) {
 }
 
 func TestClientsNeverSeeEachOthersModels(t *testing.T) {
-	noAuto := false
 	e := setup(t, func(c *config.Config) {
 		c.Clients = append(c.Clients,
 			config.Client{Name: "one", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-one"),
-				Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}, AutoAdd: &noAuto}}},
+				Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}}}},
 			config.Client{Name: "two", Enabled: true, Purpose: "general", KeyHash: proxy.HashKey("xl-two"),
-				Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: []string{"pro-c", "promo-d"}, AutoAdd: &noAuto}}},
+				Names: map[string]config.ModelName{"text": {Category: "chat", Preset: "cheapest", Models: []string{"pro-c", "promo-d"}}}},
 		)
 	})
 	e.a.Rt.Recompute(time.Now())
@@ -272,7 +271,7 @@ func containsStr(l []string, v string) bool {
 // are not affected (ADR 0043).
 func TestADailyCapStopsThePresetThatSpentIt(t *testing.T) {
 	capped := func(c *config.Config) {
-		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b", "pro-c"}, Excluded: []string{"free-a:free", "promo-d"}, DailyCapUSD: 1e-9}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b", "pro-c"}, DailyCapUSD: 1e-9}
 	}
 	e := setup(t, capped)
 	r, _ := e.post(t, e.keyCl, "/v1/chat/completions", fmt.Sprintf(chatBody, "text"))

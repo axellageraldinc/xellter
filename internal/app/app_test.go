@@ -549,7 +549,7 @@ func TestThreeErrorsEvictTheModelFromThePreset(t *testing.T) {
 
 func TestStreamingAndUsageAccounting(t *testing.T) {
 	e := setup(t, func(c *config.Config) {
-		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}}
+		c.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b", "free-a:free"}}
 	})
 	resp, body := e.post(t, e.keyCl, "/v1/chat/completions", `{"model":"text","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	if resp.StatusCode != 200 || !strings.Contains(body, "t0") || !strings.Contains(body, "[DONE]") {
@@ -640,9 +640,8 @@ func TestModelListShowsOnlyAllowedPresets(t *testing.T) {
 	r, _ := http.DefaultClient.Do(req)
 	var out struct{ Data []struct{ ID string } }
 	json.NewDecoder(r.Body).Decode(&out)
-	// The name, the model in its pool, and the free model xellter
-	// added on its own (ADR 0022). A client may name any of them.
-	want := []string{"text", "cheap-b", "free-a:free"}
+	// The name and the model in its explicit pool. A client may name any of them.
+	want := []string{"text", "cheap-b"}
 	if len(out.Data) != len(want) {
 		t.Fatalf("got %+v, want %v", out.Data, want)
 	}

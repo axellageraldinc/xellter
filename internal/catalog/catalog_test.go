@@ -24,15 +24,11 @@ type kvMap map[string]string
 func (m kvMap) KVGet(k string) string { return m[k] }
 func (m kvMap) KVSet(k, v string)     { m[k] = v }
 
-func TestEffectiveAndUndiscountedPrices(t *testing.T) {
+func TestEffectivePrices(t *testing.T) {
 	end := time.Now().Add(72 * time.Hour)
 	m := &Model{
 		ID: "m", Endpoint: "chat", InUSD: 0.10, OutUSD: 0.40, CachedUSD: 0.02,
-		Promo:    &Promo{PercentOff: 90, StartsAt: time.Now().Add(-time.Hour), EndsAt: end},
 		Upcoming: &Upcoming{EffectiveAt: end, InUSD: 1.0, OutUSD: 4.0},
-	}
-	if in, _ := m.Undiscounted(); in < 0.99 || in > 1.01 {
-		t.Fatalf("undiscounted: %v", in)
 	}
 	if in, _, _ := m.Effective(time.Now(), 96*time.Hour); in != 1.0 {
 		t.Fatalf("lookahead price: %v", in)

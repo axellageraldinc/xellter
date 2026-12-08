@@ -147,12 +147,6 @@ func TestRefCostUsesTheReferenceRequestOfEachCategory(t *testing.T) {
 	if got, _ := RefCost(m, "systemone", now); got != 532 {
 		t.Fatalf("systemone reference cost: %v", got)
 	}
-	// a running promo lowers the number, because the listed price already carries the discount
-	promo := chat("promo", 10_000, 50_000)
-	promo.Promo = &catalog.Promo{PercentOff: 90, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(24 * time.Hour)}
-	if got, _ := RefCost(promo, "chat", now); got >= 532 {
-		t.Fatalf("a promo must be cheaper: %v", got)
-	}
 	// media is priced per unit: one image, five seconds of 720p, 1000 characters, 60 seconds, one song
 	media := map[string]*catalog.Model{
 		"images":              {ID: "i", Provider: "p", Endpoint: "images", Lines: []catalog.Line{{Unit: "image", USD: 300}}},
@@ -523,29 +517,6 @@ func TestCandidatesCarryTheirExplanationAndTheRunIsDeterministic(t *testing.T) {
 	}
 }
 
-// A promo makes a model cheaper without making it look worse, and the list price is kept next to the
-// promo-effective one for the panel.
-func TestPromoIsAppliedToTheCostButNotToQuality(t *testing.T) {
-	promo := chat("promo", 63, 250) // listed price already includes a 90% discount
-	promo.Promo = &catalog.Promo{PercentOff: 90, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(7 * 24 * time.Hour)}
-	f := fixture(promo, chat("rival", 630, 2500))
-	f.bench(map[string]float64{"promo": 0.5, "rival": 0.5})
-	r := f.rank(nil)
-	got := map[string]Candidate{}
-	for _, c := range r.Candidates {
-		got[c.Model] = c
-	}
-	if got["promo"].CostUSD >= got["rival"].CostUSD {
-		t.Fatalf("the promo model must be cheaper: %+v", got)
-	}
-	if got["promo"].Bench != got["rival"].Bench {
-		t.Fatalf("a discount must not change the benchmark: %+v", got)
-	}
-	if got["promo"].ListCostUSD >= got["promo"].CostUSD*10 {
-		t.Fatalf("the list price should be the undiscounted one: %+v", got["promo"])
-	}
-}
-
 // A model with no price still competes: it is scored as a middle guess, never dropped, and its price stays
 // unknown rather than being reported as free.
 func TestUnpricedModelStillCompetes(t *testing.T) {
@@ -653,149 +624,18 @@ func unitFor(category string) string {
 	return "token_1m"
 }
 
-// promoChat is a paid model whose promo is running.
-func promoChat(id string, off float64, ends time.Time) *catalog.Model {
-	m := chat(id, 100, 300)
-	m.Promo = &catalog.Promo{PercentOff: off, StartsAt: now.Add(-time.Hour), EndsAt: ends}
-	return m
-}
-
-// A free model and a discounted model are in the pool of every preset, whether
-// the owner ticked them or not (ADR 0022).
-func TestFreeAndPromoModelsAreAlwaysInThePool(t *testing.T) {
-	f := fixture(chat("paid-a", 100, 300), freeChat("free-a:free"), promoChat("promo-b", 90, now.Add(24*time.Hour)))
-	// the owner ticked only the paid model
-	f.preset("paid-a")
-
-	for _, opt := range []string{"cheapest", "balanced", "best_quality"} {
-		f.optimize(opt)
-		r := f.rank(nil)
-		inPool := false
-		for _, s := range r.Candidates {
-			if s.Model == "free-a:free" {
-				inPool = true
-			}
-		}
-		if !inPool {
-			t.Errorf("%s: the free model must be served: %v", opt, order(r))
-		}
-		inPool = false
-		for _, s := range r.Candidates {
-			if s.Model == "promo-b" {
-				inPool = true
-			}
-		}
-		if !inPool {
-			t.Errorf("%s: the discounted model must be served: %v", opt, order(r))
-		}
-	}
-}
-
-// A model that is no longer free and no longer discounted leaves the pool: the
-// pool follows the catalog, not a snapshot of it.
-func TestAModelThatStopsBeingFreeLeavesThePool(t *testing.T) {
-	m := chat("was-free", 100, 300)
-	f := fixture(m)
-	f.preset("paid-a")
-	// the model is paid and has no promo: it is not added to the pool
-	f.snap.Models["was-free"] = m
-	f.optimize("balanced")
-	r := f.rank(nil)
-	for _, s := range r.Candidates {
-		if s.Model == "was-free" {
-			t.Fatalf("a paid model without a promo must not be added: %v", order(r))
-		}
-	}
-}
-
-// A promo that has ended leaves the pool, and a model that kenari drops leaves
-// it too.
-func TestEndedPromoAndRemovedModelLeaveThePool(t *testing.T) {
-	ended := promoChat("promo-ended", 90, now.Add(-time.Hour))
-	f := fixture(chat("paid-a", 100, 300), ended)
-	f.preset("paid-a")
-	f.optimize("balanced")
-	r := f.rank(nil)
-	for _, s := range r.Candidates {
-		if s.Model == "promo-ended" {
-			t.Fatalf("a model whose promo has ended must not be added: %v", order(r))
-		}
-	}
-	// a model that leaves the catalog is reported, not served
-	f2 := fixture(chat("paid-a", 100, 300))
-	f2.preset("paid-a", "gone")
-	f2.optimize("balanced")
-	r2 := f2.rank(nil)
-	if rejected(r2, "gone") == "" {
-		t.Fatalf("a model that is not in the catalog must be reported: %+v", r2.Rejected)
-	}
-}
-
-// The owner's own models keep their place: a free model does not push them out.
-func TestFreeModelsDoNotPushOutTheOwnersModels(t *testing.T) {
-	f := fixture(chat("paid-a", 100, 300), chat("paid-b", 200, 600), freeChat("free-a:free"))
-	f.preset("paid-a", "paid-b")
-	f.optimize("cheapest")
-	r := f.rank(func(in *Inputs) { in.Top = 2 })
-	got := order(r)
-	if len(got) != 2 {
-		t.Fatalf("the list must hold two models: %v", got)
-	}
-	if got[0] != "free-a:free" {
-		t.Fatalf("the free model is the cheapest and comes first: %v", got)
-	}
-	if got[1] != "paid-a" {
-		t.Fatalf("the owner's own model must keep a place: %v", got)
-	}
-}
-
-// The effective pool is the owner's models plus the free and discounted ones,
-// without duplicates.
-func TestEffectivePoolHasNoDuplicates(t *testing.T) {
+// Pools are strictly explicit: only ticked models enter the pool, and duplicates are removed.
+func TestEffectivePoolIsExplicitAndDeduplicated(t *testing.T) {
 	f := fixture(chat("paid-a", 100, 300), freeChat("free-a:free"))
-	// the owner ticked the free model as well
-	f.preset("paid-a", "free-a:free")
+	f.preset("paid-a")
 	pool := EffectivePool(f.cfg, f.snap, f.pool, f.cl, f.cl.Names["text"], now)
-	seen := map[string]int{}
-	for _, id := range pool {
-		seen[id]++
+	if len(pool) != 1 || pool[0] != "paid-a" {
+		t.Fatalf("only explicitly ticked models may enter the pool: %v", pool)
 	}
-	if seen["free-a:free"] != 1 {
-		t.Fatalf("a model may be in the pool once only: %v", pool)
-	}
-	if seen["paid-a"] != 1 {
-		t.Fatalf("the owner's model must be in the pool: %v", pool)
-	}
-}
-
-// A free model with no quality evidence is served last, not left out: it is in
-// the pool and the router reaches it through the reserve.
-func TestFreeModelWithoutEvidenceIsNotLeftOut(t *testing.T) {
-	f := fixture(chat("paid-a", 100, 300), freeChat("free-a:free"))
-	f.preset("paid-a")
-	f.optimize("best_quality")
-	f.bench(map[string]float64{"paid-a": 0.8})
-	r := f.rank(func(in *Inputs) { in.Top = 1 })
-	// the list holds one model; the free one is not rejected for want of evidence
-	if why := rejected(r, "free-a:free"); why != "" {
-		t.Fatalf("a free model must not be rejected: %q", why)
-	}
-	served := false
-	for _, s := range r.Candidates {
-		if s.Model == "free-a:free" {
-			served = true
-		}
-	}
-	if !served {
-		reserved := false
-		for _, s := range r.Reserve {
-			if s.Model == "free-a:free" {
-				reserved = true
-			}
-		}
-		if !reserved {
-			t.Fatalf("a free model must be in the list or the reserve: %+v %+v", r.Candidates, r.Reserve)
-		}
+	f.preset("paid-a", "free-a:free", "paid-a")
+	pool = EffectivePool(f.cfg, f.snap, f.pool, f.cl, f.cl.Names["text"], now)
+	if len(pool) != 2 || pool[0] != "paid-a" || pool[1] != "free-a:free" {
+		t.Fatalf("expected deduplicated explicit pool, got %v", pool)
 	}
 }
 
@@ -864,45 +704,6 @@ func TestNoSpeedDataKeepsTheNameOrder(t *testing.T) {
 	f.optimize("cheapest")
 	if got := order(f.rank(nil)); got[0] != "a:free" {
 		t.Fatalf("got %v", got)
-	}
-}
-
-// A free model the owner unticked stays out of the pool (ADR 0035), unless the
-// owner ticks it explicitly.
-func TestExcludedFreeModelIsNotAddedAutomatically(t *testing.T) {
-	f := fixture(chat("paid-a", 100, 300), freeChat("free-a:free"), freeChat("free-b:free"))
-	f.preset("paid-a")
-	sh := f.cl.Names["text"]
-	sh.Excluded = []string{"free-a:free"}
-	pool := EffectivePool(f.cfg, f.snap, f.pool, f.cl, sh, now)
-	for _, id := range pool {
-		if id == "free-a:free" {
-			t.Fatalf("an excluded free model must not be added: %v", pool)
-		}
-	}
-	if len(pool) != 2 {
-		t.Fatalf("paid-a and free-b:free must remain: %v", pool)
-	}
-	sh.Models = append(sh.Models, "free-a:free")
-	pool = EffectivePool(f.cfg, f.snap, f.pool, f.cl, sh, now)
-	if len(pool) != 3 {
-		t.Fatalf("a model the owner ticked is in the pool whatever the exclusion says: %v", pool)
-	}
-}
-
-// With auto_add off only the owner's models are routed (ADR 0049).
-func TestAutoAddOffKeepsFreeModelsOut(t *testing.T) {
-	f := fixture(chat("paid-a", 100, 300), freeChat("free-a:free"))
-	f.preset("paid-a")
-	sh := f.cl.Names["text"]
-	off := false
-	sh.AutoAdd = &off
-	if pool := EffectivePool(f.cfg, f.snap, f.pool, f.cl, sh, now); len(pool) != 1 || pool[0] != "paid-a" {
-		t.Fatalf("only the ticked model may remain: %v", pool)
-	}
-	sh.AutoAdd = nil
-	if pool := EffectivePool(f.cfg, f.snap, f.pool, f.cl, sh, now); len(pool) != 2 {
-		t.Fatalf("absent means on: %v", pool)
 	}
 }
 

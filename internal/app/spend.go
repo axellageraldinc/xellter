@@ -72,7 +72,7 @@ func SpikeText(s spend.Spike) string {
 }
 
 // NotifySpikes sends each new spike to the webhook, once per client per alertRepeat. The body is metadata only:
-// the client's name and two rupiah figures, never a prompt. A failed POST is logged and tried again next time.
+// the client's name and two USD figures, never a prompt. A failed POST is logged and tried again next time.
 func (a *App) NotifySpikes(ctx context.Context, now time.Time) {
 	url := a.Cfg().Alerts.WebhookURL
 	if url == "" {

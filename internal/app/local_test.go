@@ -67,6 +67,9 @@ func transcribe(t *testing.T, e *env, model string) (*http.Response, string) {
 func withLocal(l *localServer) func(*config.Config) {
 	return func(c *config.Config) {
 		c.LocalModels = []config.LocalModel{{ID: "maleo-small-id", Category: "audio_transcription", BaseURL: l.srv.URL, Model: "small-id"}}
+		stt := c.Clients[0].Names["stt"]
+		stt.Models = append(stt.Models, "maleo-small-id")
+		c.Clients[0].Names["stt"] = stt
 	}
 }
 
@@ -119,7 +122,7 @@ func TestLocalSpeechModelJoinsTTSPreset(t *testing.T) {
 	l := newLocalServer(t)
 	e := setup(t, func(c *config.Config) {
 		c.LocalModels = []config.LocalModel{{ID: "pocket-tts-id", Category: "audio_speech", BaseURL: l.srv.URL, Model: "pocket-1"}}
-		c.Clients[0].Names["tts"] = config.ModelName{Category: "audio_speech", Preset: "cheapest"}
+		c.Clients[0].Names["tts"] = config.ModelName{Category: "audio_speech", Preset: "cheapest", Models: []string{"pocket-tts-id"}}
 	})
 	req, _ := http.NewRequest("POST", e.px.URL+"/v1/audio/speech", strings.NewReader(`{"model":"tts","input":"Halo","voice":"axel"}`))
 	req.Header.Set("Content-Type", "application/json")

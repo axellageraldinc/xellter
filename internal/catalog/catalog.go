@@ -1,5 +1,5 @@
-// Package catalog mirrors provider model catalogs (models, live USD prices,
-// and optional promos) into an immutable in-memory snapshot.
+// Package catalog mirrors provider model catalogs and live USD prices
+// into an immutable in-memory snapshot.
 package catalog
 
 import (
@@ -10,13 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 )
-
-// Promo is a time-limited discount; prices on Model already include it.
-type Promo struct {
-	PercentOff float64   `json:"percent_off"`
-	StartsAt   time.Time `json:"starts_at"`
-	EndsAt     time.Time `json:"ends_at"`
-}
 
 // Upcoming is a scheduled price change, in USD per 1M tokens.
 type Upcoming struct {
@@ -56,7 +49,6 @@ type Model struct {
 	CachedUSD     float64    `json:"cached_usd"`      // cache read USD per 1M tokens
 	CacheWriteUSD float64    `json:"cache_write_usd"` // 0 = not published
 	Lines         []Line     `json:"lines,omitempty"`
-	Promo         *Promo     `json:"promo,omitempty"`
 	Upcoming      *Upcoming  `json:"upcoming,omitempty"`
 	SunsetAt      *time.Time `json:"sunset_at,omitempty"`
 	FreeSibling   string     `json:"-"` // id of the paid twin of a ":free" model
@@ -231,35 +223,25 @@ func (c *Catalog) Run(ctx context.Context, interval func() time.Duration, logf f
 	}
 }
 
+// HasPaidLines reports whether any per-unit price line has a non-zero USD price.
+func (m *Model) HasPaidLines() bool {
+	for _, l := range m.Lines {
+		if l.USD > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Effective returns the USD price per 1M tokens the model will have at time t,
-// honouring promo expiry and scheduled changes.
+// honouring scheduled price changes.
 func (m *Model) Effective(t time.Time, lookahead time.Duration) (in, out, cached float64) {
 	in, out, cached = m.InUSD, m.OutUSD, m.CachedUSD
-	if m.Promo != nil && !m.Promo.EndsAt.IsZero() && t.After(m.Promo.EndsAt) && m.Promo.PercentOff > 0 && m.Promo.PercentOff < 100 {
-		f := 100 / (100 - m.Promo.PercentOff)
-		in, out, cached = in*f, out*f, cached*f
-	}
 	if u := m.Upcoming; u != nil && !u.EffectiveAt.After(t.Add(lookahead)) {
 		in, out = u.InUSD, u.OutUSD
 		if m.InUSD > 0 {
 			cached = cached * (u.InUSD / m.InUSD)
 		}
-	}
-	return
-}
-
-// PromoActive reports a running promo with at least minRemaining left.
-func (m *Model) PromoActive(t time.Time, minRemaining time.Duration) bool {
-	p := m.Promo
-	return p != nil && p.PercentOff > 0 && !t.Before(p.StartsAt) && p.EndsAt.Sub(t) >= minRemaining
-}
-
-// Undiscounted returns the USD token prices without a running promo.
-func (m *Model) Undiscounted() (in, out float64) {
-	in, out = m.InUSD, m.OutUSD
-	if p := m.Promo; p != nil && p.PercentOff > 0 && p.PercentOff < 100 {
-		f := 100 / (100 - p.PercentOff)
-		in, out = in*f, out*f
 	}
 	return
 }

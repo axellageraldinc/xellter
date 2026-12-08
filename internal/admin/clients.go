@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -381,12 +380,8 @@ func cloneNames(m map[string]config.ModelName) map[string]config.ModelName {
 	out := make(map[string]config.ModelName, len(m))
 	for k, v := range m {
 		v.Models = append([]string{}, v.Models...)
-		v.Excluded = append([]string(nil), v.Excluded...)
 		if v.Sticky != nil {
 			v.Sticky = new(*v.Sticky)
-		}
-		if v.AutoAdd != nil {
-			v.AutoAdd = new(*v.AutoAdd)
 		}
 		out[k] = v
 	}
@@ -806,28 +801,20 @@ type clientView struct {
 
 // nameView is one model name with its live ranking and its eviction state.
 type nameView struct {
-	Name        string   `json:"name"`
-	Category    string   `json:"category"`
-	Label       string   `json:"label"`
-	Preset      string   `json:"preset"`
-	PresetLabel string   `json:"preset_label"`
-	Models      []string `json:"models"`
-	AutoModels  []string `json:"auto_models"` // free and promo models xellter added on its own
-	// FreeModels is every free or promo model xellter would add to this name, including the ones the owner
-	// also ticked by hand: unticking one of those must be recorded in Excluded, or it comes straight back.
-	FreeModels []string `json:"free_models"`
-	// ExcludedModels are free or promo models xellter would add but the owner unticked (ADR 0035).
-	ExcludedModels []string                          `json:"excluded_models"`
-	Excluded       []string                          `json:"excluded"` // the whole saved list, what the panel sends back
-	AutoAdd        bool                              `json:"auto_add"` // free and discounted models join the pool on their own
-	Sticky         bool                              `json:"sticky"`   // a session keeps one model for its whole life
-	DailyCapUSD    float64                           `json:"daily_cap_usd"`
-	SpentTodayUSD  float64                           `json:"spent_today_usd"`
-	Ranking        *rank.Ranking                     `json:"ranking"`
-	Evictions      map[string]time.Time              `json:"evictions"`
-	OutOfService   []route.Out                       `json:"out_of_service"` // the same models, with the reason each is out
-	Stats          map[string]*store.PresetModelStat `json:"stats"`
-	History        []store.ModelEvent                `json:"history"`
+	Name          string                            `json:"name"`
+	Category      string                            `json:"category"`
+	Label         string                            `json:"label"`
+	Preset        string                            `json:"preset"`
+	PresetLabel   string                            `json:"preset_label"`
+	Models        []string                          `json:"models"`
+	Sticky        bool                              `json:"sticky"` // a session keeps one model for its whole life
+	DailyCapUSD   float64                           `json:"daily_cap_usd"`
+	SpentTodayUSD float64                           `json:"spent_today_usd"`
+	Ranking       *rank.Ranking                     `json:"ranking"`
+	Evictions     map[string]time.Time              `json:"evictions"`
+	OutOfService  []route.Out                       `json:"out_of_service"` // the same models, with the reason each is out
+	Stats         map[string]*store.PresetModelStat `json:"stats"`
+	History       []store.ModelEvent                `json:"history"`
 }
 
 func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
@@ -857,30 +844,10 @@ func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
 	views := make([]nameView, 0, len(names))
 	for _, n := range names {
 		p := cl.Names[n]
-		own := map[string]bool{}
-		for _, id := range p.Models {
-			own[id] = true
-		}
-		skip := map[string]bool{}
-		for _, id := range p.Excluded {
-			skip[id] = true
-		}
-		auto, excluded, free := []string{}, []string{}, []string{}
-		for _, id := range rank.AutoPool(cfg, h.a.Cat.Snapshot(), h.a.Pool, cl, p.Category, now) {
-			free = append(free, id)
-			switch {
-			case own[id]:
-			case skip[id]:
-				excluded = append(excluded, id)
-			case !p.IsAutoAdd():
-			default:
-				auto = append(auto, id)
-			}
-		}
 		views = append(views, nameView{
 			Name: n, Category: p.Category, Label: presetLabel(n, p.Category),
 			Preset: p.Preset, PresetLabel: optimizationLabel[p.Preset],
-			Models: append([]string{}, p.Models...), AutoModels: auto, FreeModels: free, ExcludedModels: excluded, Excluded: append([]string{}, p.Excluded...), Sticky: p.IsSticky(), AutoAdd: p.IsAutoAdd(),
+			Models: append([]string{}, p.Models...), Sticky: p.IsSticky(),
 			DailyCapUSD: p.DailyCapUSD, SpentTodayUSD: h.a.Px.PresetSpentToday(cl.Name, n),
 			Ranking:      rk[rank.Key(cl.Name, n)],
 			Evictions:    h.a.Rt.Evictions(cl.Name, n, now),
@@ -905,18 +872,16 @@ func (h *Handler) clientDetail(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) names(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Client       string    `json:"client"`
-		Action       string    `json:"action"` // save | delete | rename
-		Name         string    `json:"name"`
-		Preset       string    `json:"preset"`       // routing preset (cheapest|balanced|best_quality|fastest); also legacy name fallback
-		Optimization string    `json:"optimization"` // legacy field for preset
-		NewName      string    `json:"new_name"`
-		Category     string    `json:"category"`
-		Models       []string  `json:"models"`
-		Sticky       *bool     `json:"sticky"`        // absent keeps what the model name has
-		AutoAdd      *bool     `json:"auto_add"`      // absent keeps what the model name has
-		Excluded     *[]string `json:"excluded"`      // absent keeps what the model name has
-		DailyCapUSD  *float64  `json:"daily_cap_usd"` // absent keeps what the model name has; 0 removes the cap
+		Client       string   `json:"client"`
+		Action       string   `json:"action"` // save | delete | rename
+		Name         string   `json:"name"`
+		Preset       string   `json:"preset"`       // routing preset (cheapest|balanced|best_quality|fastest); also legacy name fallback
+		Optimization string   `json:"optimization"` // legacy field for preset
+		NewName      string   `json:"new_name"`
+		Category     string   `json:"category"`
+		Models       []string `json:"models"`
+		Sticky       *bool    `json:"sticky"`        // absent keeps what the model name has
+		DailyCapUSD  *float64 `json:"daily_cap_usd"` // absent keeps what the model name has; 0 removes the cap
 	}
 	if r.Method != http.MethodPost || readJSON(r, &in) != nil {
 		jerr(w, 400, "POST {client, action, name, category, preset, models, sticky}")
@@ -973,24 +938,6 @@ func (h *Handler) names(w http.ResponseWriter, r *http.Request) {
 		if in.Sticky != nil {
 			sticky = new(*in.Sticky)
 		}
-		autoAdd := cl.Names[name].AutoAdd
-		if in.AutoAdd != nil {
-			autoAdd = new(*in.AutoAdd)
-		}
-		excluded := cl.Names[name].Excluded
-		if in.Excluded != nil {
-			excluded = *in.Excluded
-		}
-		kept := []string{}
-		for _, m := range excluded {
-			m = strings.TrimSpace(m)
-			if m != "" && !seen[m] && !slices.Contains(kept, m) {
-				kept = append(kept, m)
-			}
-		}
-		if len(kept) == 0 {
-			kept = nil
-		}
 		dailyCap := cl.Names[name].DailyCapUSD
 		if in.DailyCapUSD != nil {
 			dailyCap = *in.DailyCapUSD
@@ -998,7 +945,7 @@ func (h *Handler) names(w http.ResponseWriter, r *http.Request) {
 		if cl.Names == nil {
 			cl.Names = map[string]config.ModelName{}
 		}
-		cl.Names[name] = config.ModelName{Category: category, Preset: routingPreset, Models: models, Excluded: kept, Sticky: sticky, AutoAdd: autoAdd, DailyCapUSD: dailyCap}
+		cl.Names[name] = config.ModelName{Category: category, Preset: routingPreset, Models: models, Sticky: sticky, DailyCapUSD: dailyCap}
 	case "rename":
 		newName := strings.TrimSpace(in.NewName)
 		if newName == "" {
@@ -1081,8 +1028,6 @@ type catalogRow struct {
 	Lines         []catalog.Line `json:"lines,omitempty"`
 	RefCostUSD    float64        `json:"ref_cost_usd"`
 	RefCostKnown  bool           `json:"ref_cost_known"`
-	PromoOff      float64        `json:"promo_off"`
-	PromoEnds     *time.Time     `json:"promo_ends,omitempty"`
 	SunsetAt      *time.Time     `json:"sunset_at,omitempty"`
 	Provider      string         `json:"provider"`
 	MixCostUSD    float64        `json:"mix_cost_usd"`
@@ -1140,9 +1085,6 @@ func (h *Handler) catalogModels(w http.ResponseWriter, r *http.Request) {
 			row.Billing, row.Callable = h.billingOf(cl, m, snap, now)
 		} else if m.Free {
 			row.Billing = rank.BillingFree
-		}
-		if m.PromoActive(now, 0) {
-			row.PromoOff, row.PromoEnds = m.Promo.PercentOff, &m.Promo.EndsAt
 		}
 		row.RefCostUSD, row.RefCostKnown = rank.RefCost(m, categoryOrEndpoint(category, m), now)
 		row.MixCostUSD, row.MixCostKnown = rank.MixCost(m, mix, now)

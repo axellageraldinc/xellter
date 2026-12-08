@@ -207,9 +207,7 @@ type ModelName struct {
 	// LegacyOptimization migrates old "optimization:" fields into Preset on load.
 	LegacyOptimization string   `yaml:"optimization,omitempty" json:"optimization,omitempty"`
 	Models             []string `yaml:"models" json:"models"`
-	Excluded           []string `yaml:"excluded,omitempty" json:"excluded,omitempty"`
 	Sticky             *bool    `yaml:"sticky,omitempty" json:"sticky,omitempty"`
-	AutoAdd            *bool    `yaml:"auto_add,omitempty" json:"auto_add,omitempty"`
 	// DailyCapUSD is the most this model name may spend in one day, in USD (ADR 0043). 0 = no limit.
 	DailyCapUSD float64 `yaml:"daily_cap_usd,omitempty" json:"daily_cap_usd,omitempty"`
 	// LegacyDailyCapIDR migrates old configs on load and is never written back.
@@ -218,9 +216,6 @@ type ModelName struct {
 
 // IsSticky reports whether this model name keeps one upstream model for the whole session (ADR 0025).
 func (p ModelName) IsSticky() bool { return p.Sticky == nil || *p.Sticky }
-
-// IsAutoAdd reports whether free and discounted models join the pool automatically (ADR 0049).
-func (p ModelName) IsAutoAdd() bool { return p.AutoAdd == nil || *p.AutoAdd }
 
 // VoiceName is the chat model name an app asks for on a spoken turn (ADR 0038).
 const VoiceName = "voice-conversation"
@@ -612,11 +607,6 @@ func (c *Config) Validate() error {
 					bad("%s: model %q listed twice", where, m)
 				}
 				seen[m] = true
-			}
-			for _, m := range p.Excluded {
-				if strings.TrimSpace(m) == "" {
-					bad("%s: empty excluded model id", where)
-				}
 			}
 		}
 	}
