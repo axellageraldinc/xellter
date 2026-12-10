@@ -2,6 +2,7 @@ import * as React from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
   Activity,
+  BookOpen,
   ChevronLeft,
   FileCode2,
   LayoutDashboard,
@@ -20,6 +21,7 @@ const NAV = [
   { to: '/clients', label: 'Clients', icon: Users, end: false },
   { to: '/usage', label: 'Usage', icon: Activity, end: false },
   { to: '/config', label: 'Config', icon: FileCode2, end: false },
+  { to: '/guide', label: 'Guide', icon: BookOpen, end: false },
 ]
 
 export type ShellProps = {

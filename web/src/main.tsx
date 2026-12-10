@@ -11,6 +11,7 @@ import { ClientsPage } from '@/pages/clients'
 import { ClientDetailPage } from '@/pages/client'
 import { UsagePage } from '@/pages/usage'
 import { ConfigPage } from '@/pages/config'
+import { GuidePage } from '@/pages/guide'
 import { LoginPage } from '@/pages/login'
 
 /** useTheme is the light and dark switch, remembered in the browser. */
@@ -83,6 +84,7 @@ function App() {
         <Route path="/clients/:name" element={<ClientDetailPage />} />
         <Route path="/usage" element={<UsagePage />} />
         <Route path="/config" element={<ConfigPage />} />
+        <Route path="/guide" element={<GuidePage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Shell>
