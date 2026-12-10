@@ -372,8 +372,15 @@ function ModelPicker({
 
   const families = React.useMemo(() => {
     const map = new Map<string, CatalogRow[]>()
+    const q = query.trim().toLowerCase()
     for (const m of rows ?? []) {
-      if (query && !m.id.toLowerCase().includes(query.toLowerCase())) continue
+      if (
+        q &&
+        !m.id.toLowerCase().includes(q) &&
+        !(m.provider || '').toLowerCase().includes(q) &&
+        !(m.owner || '').toLowerCase().includes(q)
+      )
+        continue
       if (!matchBilling(m, billingF) || !matchThinking(m, thinkF)) continue
       const list = map.get(m.owner || 'other') ?? []
       list.push(m)
@@ -406,7 +413,7 @@ function ModelPicker({
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search the models"
+              placeholder="Search models or providers"
               className="pl-9"
             />
           </div>
@@ -446,15 +453,25 @@ function ModelPicker({
                 const ids = list.map((m) => m.id)
                 const picked = ids.filter(isOn).length
                 const all = picked === ids.length
+                const providers = [...new Set(list.map((m) => m.provider).filter(Boolean))].sort()
                 return (
                   <div key={owner} className="rounded-md border border-border">
                     <button
                       className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium transition-colors hover:bg-surface-hover"
                       onClick={() => setOpen((o) => ({ ...o, [owner]: !o[owner] }))}
                     >
-                      <ChevronDown className={cn('size-4 text-text-muted transition-transform', open[owner] && 'rotate-180')} />
-                      <span>{owner}</span>
-                      <span className="tabular ml-auto text-xs text-text-muted">
+                      <ChevronDown className={cn('size-4 shrink-0 text-text-muted transition-transform', open[owner] && 'rotate-180')} />
+                      <span className="truncate">{owner}</span>
+                      {providers.length > 0 && (
+                        <span className="flex flex-wrap items-center gap-1">
+                          {providers.map((p) => (
+                            <Badge key={p} tone="outline" className="px-1.5 py-0 text-[11px] font-normal text-text-muted">
+                              {p}
+                            </Badge>
+                          ))}
+                        </span>
+                      )}
+                      <span className="tabular ml-auto shrink-0 text-xs text-text-muted">
                         {picked}/{ids.length}
                       </span>
                       <span
@@ -502,18 +519,22 @@ function ModelPicker({
                               />
                               <div className="min-w-0 flex-1 space-y-1">
                                 <div className="flex items-center gap-2">
-                                  <span className="mono min-w-0 flex-1 truncate">{m.id}</span>
-                                  <span className="tabular shrink-0 text-text-muted">{ctx(m.context)}</span>
+                                  <span className="mono min-w-0 truncate">{m.id}</span>
+                                  {m.provider && (
+                                    <Badge
+                                      tone="outline"
+                                      className="shrink-0 px-1.5 py-0 text-[11px] font-medium"
+                                      title={`Provider: ${m.provider}`}
+                                    >
+                                      {m.provider}
+                                    </Badge>
+                                  )}
+                                  <span className="tabular ml-auto shrink-0 text-text-muted">{ctx(m.context)}</span>
                                 </div>
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {m.callable && <BillingBadge billing={m.billing} />}
-                                    {!m.callable && <Badge tone="danger">no key may call it</Badge>}
-                                    {m.provider && (
-                                      <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
-                                        {m.provider}
-                                      </span>
-                                    )}
-                                    <EffortBadge m={m} />
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {m.callable && <BillingBadge billing={m.billing} />}
+                                  {!m.callable && <Badge tone="danger">no key may call it</Badge>}
+                                  <EffortBadge m={m} />
                                   <span className="tabular ml-auto text-text-muted">
                                     {priceLine(m)}
                                     {m.mix_cost_known && (
