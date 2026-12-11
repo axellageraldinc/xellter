@@ -1042,3 +1042,86 @@ func TestSeveralPresetsOfOneCategory(t *testing.T) {
 		t.Fatalf("rename onto a taken name: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestUsageDrillDailyCaps(t *testing.T) {
+	a := newTestApp(t)
+	h := New(a)
+	c := sessionCookie(t, a)
+
+	// Configure caps on two presets of babu: "text" ($10 cap, $8.50 spent -> approaching)
+	// and "image" ($2 cap, $2.10 spent -> reached). Also add a third preset with $10 cap, $1 spent -> ok.
+	cfg := cloneCfg(t, a.Cfg())
+	cfg.Clients[0].Names["text"] = config.ModelName{Category: "chat", Preset: "balanced", Models: []string{"cheap-b"}, DailyCapUSD: 10}
+	cfg.Clients[0].Names["image"] = config.ModelName{Category: "images", Preset: "balanced", DailyCapUSD: 2}
+	cfg.Clients[0].Names["cheap"] = config.ModelName{Category: "chat", Preset: "cheapest", Models: []string{"cheap-b"}, DailyCapUSD: 10}
+	if err := a.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UnixMilli()
+	a.St.Log(store.Request{TS: now, Client: "babu", Preset: "text", Model: "cheap-b", OK: true, Status: 200, CatalogCost: 8.5})
+	a.St.Log(store.Request{TS: now, Client: "babu", Preset: "image", Model: "img-a", OK: true, Status: 200, CatalogCost: 2.1})
+	a.St.Log(store.Request{TS: now, Client: "babu", Preset: "cheap", Model: "cheap-b", OK: true, Status: 200, CatalogCost: 1.0})
+	a.St.Flush()
+
+	type drillResp struct {
+		Level     string           `json:"level"`
+		DailyCaps []dailyCapStatus `json:"daily_caps"`
+		Rows      []usageRow       `json:"rows"`
+	}
+
+	// Level 1: all clients
+	rec := do(t, h, c, http.MethodGet, "/api/usage/drill?window=24h", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("client drill: %d %s", rec.Code, rec.Body)
+	}
+	var d1 drillResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &d1); err != nil {
+		t.Fatal(err)
+	}
+	if len(d1.DailyCaps) != 3 {
+		t.Fatalf("expected 3 daily caps, got %+v", d1.DailyCaps)
+	}
+	if d1.DailyCaps[0].Preset != "image" || d1.DailyCaps[0].Status != "reached" {
+		t.Fatalf("expected image reached first, got %+v", d1.DailyCaps[0])
+	}
+	if d1.DailyCaps[1].Preset != "text" || d1.DailyCaps[1].Status != "approaching" {
+		t.Fatalf("expected text approaching second, got %+v", d1.DailyCaps[1])
+	}
+	if d1.DailyCaps[2].Preset != "cheap" || d1.DailyCaps[2].Status != "ok" {
+		t.Fatalf("expected cheap ok third, got %+v", d1.DailyCaps[2])
+	}
+	if len(d1.Rows) != 1 || d1.Rows[0].CapStatus != "reached" {
+		t.Fatalf("expected babu client row cap_status=reached, got %+v", d1.Rows)
+	}
+
+	// Level 2: presets of babu
+	rec = do(t, h, c, http.MethodGet, "/api/usage/drill?window=24h&client=babu", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preset drill: %d %s", rec.Code, rec.Body)
+	}
+	var d2 drillResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &d2); err != nil {
+		t.Fatal(err)
+	}
+	byPreset := map[string]usageRow{}
+	for _, r := range d2.Rows {
+		byPreset[r.Preset] = r
+	}
+	if byPreset["image"].CapStatus != "reached" || byPreset["text"].CapStatus != "approaching" || byPreset["cheap"].CapStatus != "ok" {
+		t.Fatalf("unexpected preset cap statuses: %+v", byPreset)
+	}
+
+	// Level 3: models inside babu/text
+	rec = do(t, h, c, http.MethodGet, "/api/usage/drill?window=24h&client=babu&preset=text", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("model drill: %d %s", rec.Code, rec.Body)
+	}
+	var d3 drillResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &d3); err != nil {
+		t.Fatal(err)
+	}
+	if len(d3.DailyCaps) != 1 || d3.DailyCaps[0].Preset != "text" || d3.DailyCaps[0].Status != "approaching" {
+		t.Fatalf("expected single text approaching cap at model level, got %+v", d3.DailyCaps)
+	}
+}

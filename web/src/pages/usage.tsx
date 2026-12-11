@@ -1,18 +1,36 @@
 import * as React from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, ArrowLeft, Coins, PiggyBank, Search, Share2, Wallet, X, Zap } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Coins, PiggyBank, RefreshCw, Search, Share2, Wallet, X, Zap } from 'lucide-react'
 import { api } from '@/lib/api'
-import type { Saving, Usage, UsageCall } from '@/lib/types'
+import type { DailyCapStatus, Saving, Usage, UsageCall } from '@/lib/types'
 import { localTime, money, ms, num, secs } from '@/lib/format'
 import { shareStory } from '@/lib/share-story'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
+import { Switch } from '@/components/ui/switch'
 import { Table, TBody, TD, TH, THead, TR, Empty } from '@/components/ui/table'
 import { Stat, StatRow } from '@/components/stat'
 import { Page } from '@/components/shell'
 import { useToast } from '@/components/ui/toast'
 import { BillingBadge } from '@/components/billing-badge'
+
+const AUTO_REFRESH_KEY = 'xl-usage-autorefresh'
+const AUTO_INTERVAL_KEY = 'xl-usage-interval-s'
+const DEFAULT_INTERVAL_S = 10
+const MIN_INTERVAL_S = 1
+const MAX_INTERVAL_S = 3600
+
+function readSavedAuto(): boolean {
+  const v = localStorage.getItem(AUTO_REFRESH_KEY)
+  return v === null ? true : v === '1'
+}
+
+function readSavedInterval(): number {
+  const n = Number(localStorage.getItem(AUTO_INTERVAL_KEY))
+  if (!Number.isFinite(n) || n < MIN_INTERVAL_S) return DEFAULT_INTERVAL_S
+  return Math.min(MAX_INTERVAL_S, Math.round(n))
+}
 
 /**
  * Usage is a drill-down: all clients, then one client, then its presets, then
@@ -30,19 +48,50 @@ export function UsagePage() {
   const compare = params.get('compare') ?? ''
   // the model whose saving the table column shows
   const [col, setCol] = React.useState('')
+  const [autoRefresh, setAutoRefresh] = React.useState<boolean>(readSavedAuto)
+  const [intervalSec, setIntervalSec] = React.useState<number>(readSavedInterval)
+  const [intervalText, setIntervalText] = React.useState<string>(() => String(readSavedInterval()))
+  const [refreshing, setRefreshing] = React.useState(false)
+  const inFlight = React.useRef(false)
 
-  const load = React.useCallback(async () => {
-    const qs = new URLSearchParams({ window })
-    if (client) qs.set('client', client)
-    if (preset) qs.set('preset', preset)
-    if (compare) qs.set('compare', compare)
-    const res = await api<Usage>('usage/drill?' + qs)
-    setData(res)
-  }, [client, preset, window, compare])
+  const load = React.useCallback(async (silent = false) => {
+    if (inFlight.current) return
+    inFlight.current = true
+    if (!silent) setRefreshing(true)
+    try {
+      const qs = new URLSearchParams({ window })
+      if (client) qs.set('client', client)
+      if (preset) qs.set('preset', preset)
+      if (compare) qs.set('compare', compare)
+      const res = await api<Usage>('usage/drill?' + qs)
+      setData(res)
+    } catch (e) {
+      if (!silent) toast.push((e as Error).message, 'bad')
+    } finally {
+      inFlight.current = false
+      if (!silent) setRefreshing(false)
+    }
+  }, [client, preset, window, compare, toast])
 
   React.useEffect(() => {
-    load().catch((e) => toast.push(e.message, 'bad'))
-  }, [load, toast])
+    void load(false)
+  }, [load])
+
+  React.useEffect(() => {
+    localStorage.setItem(AUTO_REFRESH_KEY, autoRefresh ? '1' : '0')
+  }, [autoRefresh])
+
+  React.useEffect(() => {
+    localStorage.setItem(AUTO_INTERVAL_KEY, String(intervalSec))
+  }, [intervalSec])
+
+  React.useEffect(() => {
+    if (!autoRefresh) return
+    const id = setInterval(() => {
+      if (!document.hidden) void load(true)
+    }, intervalSec * 1000)
+    return () => clearInterval(id)
+  }, [autoRefresh, intervalSec, load])
 
   const at = (patch: { client?: string; preset?: string }) => {
     const next = new URLSearchParams({ window })
@@ -76,6 +125,55 @@ export function UsagePage() {
       }
       actions={
         <>
+          <div className="inline-flex items-center gap-2 rounded-md border border-border bg-surface px-2.5 py-1 text-xs">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-text-secondary">
+              <Switch
+                checked={autoRefresh}
+                onCheckedChange={setAutoRefresh}
+                aria-label="Auto refresh"
+              />
+              <span>Auto</span>
+            </label>
+            <div className="inline-flex items-center gap-1 border-l border-border pl-2">
+              <input
+                type="number"
+                min={MIN_INTERVAL_S}
+                max={MAX_INTERVAL_S}
+                step={1}
+                inputMode="numeric"
+                value={intervalText}
+                aria-label="Auto refresh interval in seconds"
+                onChange={(e) => {
+                  const v = e.target.value
+                  setIntervalText(v)
+                  const parsed = Math.round(Number(v))
+                  if (Number.isFinite(parsed) && parsed >= MIN_INTERVAL_S && parsed <= MAX_INTERVAL_S) {
+                    setIntervalSec(parsed)
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = Math.round(Number(intervalText))
+                  const clamped = Number.isFinite(parsed)
+                    ? Math.min(MAX_INTERVAL_S, Math.max(MIN_INTERVAL_S, parsed))
+                    : DEFAULT_INTERVAL_S
+                  setIntervalSec(clamped)
+                  setIntervalText(String(clamped))
+                }}
+                className="h-6 w-12 rounded-sm border border-border bg-canvas px-1.5 text-right tabular text-xs text-text focus:border-primary focus:outline-none"
+              />
+              <span className="text-text-muted">s</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void load(false)}
+              disabled={refreshing}
+              title="Refresh now"
+              aria-label="Refresh now"
+              className="rounded-sm p-0.5 text-text-muted transition-colors hover:text-text disabled:opacity-50"
+            >
+              <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
           <div className="inline-flex rounded-md border border-border p-0.5">
             {(['24h', '30d'] as const).map((w) => (
               <button
@@ -110,6 +208,12 @@ export function UsagePage() {
         </>
       }
     >
+      <DailyCapBanner
+        caps={data?.daily_caps ?? []}
+        level={level}
+        onOpen={(c, p) => nav(at({ client: c, preset: p }))}
+      />
+
       <StatRow>
         <Stat
           icon={Zap}
@@ -179,6 +283,27 @@ export function UsagePage() {
                         </span>
                         {r.billing && <BillingBadge billing={r.billing} />}
                         {r.removed && <Badge tone="neutral">no longer a client</Badge>}
+                        {level === 'client' && r.cap_status === 'reached' && (
+                          <Badge tone="danger">daily cap reached</Badge>
+                        )}
+                        {level === 'client' && r.cap_status === 'approaching' && (
+                          <Badge tone="warning">approaching daily cap</Badge>
+                        )}
+                        {level === 'preset' && r.daily_cap_usd != null && r.daily_cap_usd > 0 && (
+                          r.cap_status === 'reached' ? (
+                            <Badge tone="danger" title={`${money(r.spent_today_usd)} of ${money(r.daily_cap_usd)} spent today`}>
+                              daily cap reached · {money(r.spent_today_usd)} / {money(r.daily_cap_usd)}
+                            </Badge>
+                          ) : r.cap_status === 'approaching' ? (
+                            <Badge tone="warning" title={`${money(r.spent_today_usd)} of ${money(r.daily_cap_usd)} spent today`}>
+                              approaching cap · {Math.round(((r.spent_today_usd ?? 0) / r.daily_cap_usd) * 100)}% ({money(r.spent_today_usd)} / {money(r.daily_cap_usd)})
+                            </Badge>
+                          ) : (
+                            <span className="tabular text-xs text-text-muted">
+                              {money(r.spent_today_usd)} / {money(r.daily_cap_usd)} today
+                            </span>
+                          )
+                        )}
                       </span>
                     </TD>
                     <TD className="tabular text-right">{num(r.requests)}</TD>
@@ -205,20 +330,85 @@ export function UsagePage() {
 
       {data?.search && <SearchCard s={data.search} />}
 
-      <CallsCard calls={data?.calls ?? []} level={level} />
+      <CallsCard calls={data?.calls ?? []} level={level} resetKey={`${window}:${client}:${preset}`} />
     </Page>
+  )
+}
+
+function DailyCapBanner({
+  caps,
+  level,
+  onOpen,
+}: {
+  caps: DailyCapStatus[]
+  level: 'client' | 'preset' | 'model'
+  onOpen: (client: string, preset: string) => void
+}) {
+  // At client/preset levels, surface presets that are approaching (>= 80%) or at their daily cap.
+  // At model level (inside one client/preset), always show the preset's daily cap meter if one is set.
+  const shown = level === 'model' ? caps : caps.filter((c) => c.status === 'reached' || c.status === 'approaching')
+  if (shown.length === 0) return null
+
+  return (
+    <div className="mb-4 space-y-2">
+      {shown.map((c) => {
+        const pct = Math.round(c.pct)
+        const tone =
+          c.status === 'reached'
+            ? 'border-danger/30 bg-danger-soft text-danger-text'
+            : c.status === 'approaching'
+              ? 'border-warning/30 bg-warning-soft text-warning-text'
+              : 'border-border bg-surface text-text-secondary'
+        const barTone =
+          c.status === 'reached' ? 'bg-danger' : c.status === 'approaching' ? 'bg-warning' : 'bg-primary'
+        return (
+          <div key={`${c.client}/${c.preset}`} className={`flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3 text-sm ${tone}`}>
+            <AlertTriangle className="size-4 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="mono font-medium">{c.client} / {c.preset}</span>
+                <span>
+                  {c.status === 'reached'
+                    ? `reached its daily cap — ${money(c.spent_today_usd)} of ${money(c.daily_cap_usd)} (${pct}%) spent today. Serving resumes at midnight.`
+                    : c.status === 'approaching'
+                      ? `is approaching its daily cap — ${money(c.spent_today_usd)} of ${money(c.daily_cap_usd)} (${pct}%) spent today.`
+                      : `daily cap: ${money(c.spent_today_usd)} of ${money(c.daily_cap_usd)} (${pct}%) spent today.`}
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-border/60">
+                <div className={`h-full rounded-full ${barTone}`} style={{ width: `${Math.min(100, Math.max(0, c.pct))}%` }} />
+              </div>
+            </div>
+            {level !== 'model' && (
+              <Button variant="ghost" size="sm" onClick={() => onOpen(c.client, c.preset)}>
+                Open
+              </Button>
+            )}
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
 const PAGE_SIZE = 10
 
 /** CallsCard is the trace of the newest 100 model calls of this level, ten to a page. */
-function CallsCard({ calls, level }: { calls: UsageCall[]; level: 'client' | 'preset' | 'model' }) {
+function CallsCard({
+  calls,
+  level,
+  resetKey,
+}: {
+  calls: UsageCall[]
+  level: 'client' | 'preset' | 'model'
+  resetKey: string
+}) {
   const [page, setPage] = React.useState(0)
   const pages = Math.max(1, Math.ceil(calls.length / PAGE_SIZE))
-  // a new window or level brings a new list: start again from the newest
-  React.useEffect(() => setPage(0), [calls])
-  const shown = calls.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+  // a new window or level brings a new list: start again from the newest (keep page across auto-refresh)
+  React.useEffect(() => setPage(0), [resetKey])
+  const safePage = Math.min(page, pages - 1)
+  const shown = calls.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE)
   return (
     <Card className="mt-4">
       <CardHeader>
@@ -270,13 +460,13 @@ function CallsCard({ calls, level }: { calls: UsageCall[]; level: 'client' | 'pr
           {pages > 1 && (
             <div className="flex items-center justify-between border-t border-border-subtle px-4 py-2 text-xs text-text-muted">
               <span>
-                Page {page + 1} of {pages}
+                Page {safePage + 1} of {pages}
               </span>
               <span className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>
+                <Button variant="outline" size="sm" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
                   Previous
                 </Button>
-                <Button variant="outline" size="sm" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>
+                <Button variant="outline" size="sm" disabled={safePage >= pages - 1} onClick={() => setPage(safePage + 1)}>
                   Next
                 </Button>
               </span>

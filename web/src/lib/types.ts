@@ -252,6 +252,15 @@ export type Saving = {
 
 export type CompareModel = { id: string; found: boolean; in_usd: number; out_usd: number; cached_usd: number; kinds: string[] }
 
+export type DailyCapStatus = {
+  client: string
+  preset: string
+  spent_today_usd: number
+  daily_cap_usd: number
+  pct: number
+  status: 'ok' | 'approaching' | 'reached'
+}
+
 export type UsageRow = {
   savings?: Saving[]
   label: string
@@ -268,6 +277,9 @@ export type UsageRow = {
   p99_latency_ms?: number
   billing?: string
   removed?: boolean
+  daily_cap_usd?: number
+  spent_today_usd?: number
+  cap_status?: 'ok' | 'approaching' | 'reached'
 }
 
 export type UsageSeriesPoint = {
@@ -307,6 +319,7 @@ export type Usage = {
     savings?: Saving[]
   }
   compare?: CompareModel[]
+  daily_caps?: DailyCapStatus[]
   series: UsageSeriesPoint[]
   search?: {
     calls: number

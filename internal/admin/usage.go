@@ -6,8 +6,23 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/rank"
 )
+
+// dailyCapWarnFrac is the fraction of a preset's daily cap at which the Usage
+// page warns that the preset is approaching its cap.
+const dailyCapWarnFrac = 0.8
+
+// dailyCapStatus describes how close one client preset is to its daily cap today.
+type dailyCapStatus struct {
+	Client        string  `json:"client"`
+	Preset        string  `json:"preset"`
+	SpentTodayUSD float64 `json:"spent_today_usd"`
+	DailyCapUSD   float64 `json:"daily_cap_usd"`
+	Pct           float64 `json:"pct"`
+	Status        string  `json:"status"` // "ok" | "approaching" | "reached"
+}
 
 // The Usage page drills down one level at a time: every client, then the
 // presets of one client, then the models of one preset. Every level is the same
@@ -60,6 +75,11 @@ type usageRow struct {
 	// Removed marks a client that is no longer in the configuration: its old
 	// traffic is still in the log, but it is not a client any more.
 	Removed bool `json:"removed,omitempty"`
+	// Daily cap status for this row today (preset rows carry the cap and spend;
+	// client rows carry the worst status across their capped presets).
+	DailyCapUSD   float64 `json:"daily_cap_usd,omitempty"`
+	SpentTodayUSD float64 `json:"spent_today_usd,omitempty"`
+	CapStatus     string  `json:"cap_status,omitempty"`
 }
 
 // drillWindow reads the window query parameter. The page offers 24 h and 30 d;
@@ -110,6 +130,10 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 	if sr, err := h.a.St.Search(since, client); err == nil && sr.Calls > 0 {
 		out["search"] = sr
 	}
+	cfg := h.a.Cfg()
+	if caps := h.dailyCaps(cfg, client, preset); len(caps) > 0 {
+		out["daily_caps"] = caps
+	}
 	var rows []usageRow
 	switch {
 	case preset != "":
@@ -149,7 +173,6 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 500, "cannot read the request log")
 			return
 		}
-		cfg := h.a.Cfg()
 		cl := findClient(cfg, client)
 		known := map[string]bool{}
 		if cl != nil {
@@ -158,16 +181,20 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, u := range raw {
-			rows = append(rows, usageRow{
+			row := usageRow{
 				Key: u.Preset, Label: u.Preset, Client: client, Preset: u.Preset,
 				Requests: u.Requests, Errors: u.Errors, InTok: u.InTok, OutTok: u.OutTok,
 				Cached: u.Cached, RTKSaved: u.RTKSaved, Cost: u.Cost, P99MS: u.P99Lat,
-			})
+			}
+			h.applyPresetCap(&row, cl)
+			rows = append(rows, row)
 			delete(known, u.Preset)
 		}
 		// a preset with no traffic still belongs on the page: zero, not missing
 		for name := range known {
-			rows = append(rows, usageRow{Key: name, Label: name, Client: client, Preset: name})
+			row := usageRow{Key: name, Label: name, Client: client, Preset: name}
+			h.applyPresetCap(&row, cl)
+			rows = append(rows, row)
 		}
 		out["level"] = "preset"
 	default:
@@ -177,10 +204,11 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 500, "cannot read the request log")
 			return
 		}
-		cfg := h.a.Cfg()
 		known := map[string]bool{}
+		clientCap := map[string]string{}
 		for _, cl := range cfg.Clients {
 			known[cl.Name] = true
+			clientCap[cl.Name] = h.worstClientCapStatus(&cl)
 		}
 		seen := map[string]bool{}
 		for _, u := range raw {
@@ -188,6 +216,7 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 				Key: u.Client, Label: u.Client, Client: u.Client,
 				Requests: u.Requests, Errors: u.Errors, InTok: u.InTok, OutTok: u.OutTok,
 				Cached: u.Cached, RTKSaved: u.RTKSaved, Cost: u.Cost, P99MS: u.P99Lat,
+				CapStatus: clientCap[u.Client],
 			}
 			// The log keeps the name the client had when the request was served. A client
 			// that was renamed or deleted leaves its old traffic behind, and that
@@ -200,7 +229,7 @@ func (h *Handler) usageDrill(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, cl := range cfg.Clients {
 			if !seen[cl.Name] {
-				rows = append(rows, usageRow{Key: cl.Name, Label: cl.Name, Client: cl.Name})
+				rows = append(rows, usageRow{Key: cl.Name, Label: cl.Name, Client: cl.Name, CapStatus: clientCap[cl.Name]})
 			}
 		}
 		out["level"] = "client"
@@ -288,6 +317,95 @@ func billingLabel(b string) string {
 		return "free"
 	}
 	return "paid"
+}
+
+func capStatusOf(spent, capUSD float64) string {
+	if capUSD <= 0 {
+		return ""
+	}
+	if spent >= capUSD {
+		return "reached"
+	}
+	if spent/capUSD >= dailyCapWarnFrac {
+		return "approaching"
+	}
+	return "ok"
+}
+
+// dailyCaps returns today's daily-cap status for every capped preset matching the
+// optional client and preset filters, sorted with the closest-to-cap first.
+func (h *Handler) dailyCaps(cfg *config.Config, client, preset string) []dailyCapStatus {
+	if cfg == nil || h.a.Px == nil {
+		return nil
+	}
+	var out []dailyCapStatus
+	for i := range cfg.Clients {
+		cl := &cfg.Clients[i]
+		if client != "" && cl.Name != client {
+			continue
+		}
+		for name, mn := range cl.Names {
+			if preset != "" && name != preset {
+				continue
+			}
+			if mn.DailyCapUSD <= 0 {
+				continue
+			}
+			spent := h.a.Px.PresetSpentToday(cl.Name, name)
+			out = append(out, dailyCapStatus{
+				Client:        cl.Name,
+				Preset:        name,
+				SpentTodayUSD: spent,
+				DailyCapUSD:   mn.DailyCapUSD,
+				Pct:           (spent / mn.DailyCapUSD) * 100,
+				Status:        capStatusOf(spent, mn.DailyCapUSD),
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Pct != out[j].Pct {
+			return out[i].Pct > out[j].Pct
+		}
+		if out[i].Client != out[j].Client {
+			return out[i].Client < out[j].Client
+		}
+		return out[i].Preset < out[j].Preset
+	})
+	return out
+}
+
+func (h *Handler) applyPresetCap(row *usageRow, cl *config.Client) {
+	if cl == nil || h.a.Px == nil {
+		return
+	}
+	mn, ok := cl.Names[row.Preset]
+	if !ok || mn.DailyCapUSD <= 0 {
+		return
+	}
+	spent := h.a.Px.PresetSpentToday(cl.Name, row.Preset)
+	row.DailyCapUSD = mn.DailyCapUSD
+	row.SpentTodayUSD = spent
+	row.CapStatus = capStatusOf(spent, mn.DailyCapUSD)
+}
+
+func (h *Handler) worstClientCapStatus(cl *config.Client) string {
+	if cl == nil || h.a.Px == nil {
+		return ""
+	}
+	worst := ""
+	for name, mn := range cl.Names {
+		if mn.DailyCapUSD <= 0 {
+			continue
+		}
+		st := capStatusOf(h.a.Px.PresetSpentToday(cl.Name, name), mn.DailyCapUSD)
+		if st == "reached" {
+			return "reached"
+		}
+		if st == "approaching" {
+			worst = "approaching"
+		}
+	}
+	return worst
 }
 
 // ---- sessions ----
