@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/axellageraldinc/xellter/internal/catalog"
 )
 
 func TestOpenAIAdapterCatalogAndPrepareRequest(t *testing.T) {
@@ -92,5 +94,20 @@ func TestJoinV1BaseAndSubQModels(t *testing.T) {
 	ep, protos = inferOpenAIModel("subq-savant-1.4")
 	if ep != "chat" || len(protos) != 2 {
 		t.Fatalf("subq-savant inference: ep=%q protos=%v", ep, protos)
+	}
+}
+
+func TestSupportsProtocolAliases(t *testing.T) {
+	m := &catalog.Model{
+		ID:        "deepseek-v4-1-flash",
+		Protocols: []string{"openai-chat", "openai-responses", "anthropic-messages"},
+	}
+	for _, proto := range []Protocol{ProtoOpenAIChat, ProtoOpenAIResponses, ProtoAnthropicMessages} {
+		if !SupportsProtocol(m, proto) {
+			t.Errorf("expected model with %v to support %q", m.Protocols, proto)
+		}
+	}
+	if SupportsProtocol(m, ProtoGeminiGenerate) {
+		t.Errorf("expected model with %v not to support %q", m.Protocols, ProtoGeminiGenerate)
 	}
 }

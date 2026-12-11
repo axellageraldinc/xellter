@@ -103,7 +103,7 @@ func SupportsProtocol(m *catalog.Model, proto Protocol) bool {
 	}
 	want := string(proto)
 	for _, p := range m.Protocols {
-		if p == want {
+		if p == want || strings.ReplaceAll(strings.ToLower(p), "-", "_") == want {
 			return true
 		}
 		// Common shorthand protocol aliases.
@@ -113,7 +113,7 @@ func SupportsProtocol(m *catalog.Model, proto Protocol) bool {
 				return true
 			}
 		case ProtoAnthropicMessages:
-			if p == "anthropic" || p == "messages" {
+			if p == "anthropic" || p == "anthropic-messages" || p == "messages" {
 				return true
 			}
 		case ProtoOpenAIResponses:
@@ -121,7 +121,7 @@ func SupportsProtocol(m *catalog.Model, proto Protocol) bool {
 				return true
 			}
 		case ProtoGeminiGenerate:
-			if p == "gemini" || p == "google" {
+			if p == "gemini" || p == "gemini-generate" || p == "google" {
 				return true
 			}
 		}
