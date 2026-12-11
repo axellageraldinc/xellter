@@ -55,7 +55,10 @@ func findUsage(chunks ...[]byte) usage {
 				if dec.Decode(&m) != nil {
 					continue
 				}
-				u.in = max(u.in, num(m["prompt_tokens"]), num(m["input_tokens"]), num(m["promptTokenCount"]))
+				// Anthropic's input_tokens excludes cached tokens (cache_read_input_tokens and
+				// cache_creation_input_tokens), unlike OpenAI/Gemini where input/prompt totals include them.
+				anthropicIn := num(m["input_tokens"]) + num(m["cache_read_input_tokens"]) + num(m["cache_creation_input_tokens"])
+				u.in = max(u.in, num(m["prompt_tokens"]), anthropicIn, num(m["promptTokenCount"]))
 				u.out = max(u.out, num(m["completion_tokens"]), num(m["output_tokens"]), num(m["candidatesTokenCount"]))
 				u.cached = max(u.cached, num(m["cache_read_input_tokens"]), num(m["cachedContentTokenCount"]))
 				for _, d := range []string{"prompt_tokens_details", "input_tokens_details"} {
