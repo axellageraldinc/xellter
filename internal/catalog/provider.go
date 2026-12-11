@@ -91,7 +91,7 @@ func qualifySnapshot(provider string, bare bool, s *Snapshot) *Snapshot {
 		}
 		if !bare {
 			mc.ID = provider + "/" + id
-			if mc.FreeSibling != "" && !strings.Contains(mc.FreeSibling, "/") {
+			if mc.FreeSibling != "" && !strings.HasPrefix(mc.FreeSibling, provider+"/") {
 				mc.FreeSibling = provider + "/" + mc.FreeSibling
 			}
 		}

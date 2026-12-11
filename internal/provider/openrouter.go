@@ -90,8 +90,15 @@ func (a openrouterAdapter) FetchCatalog(ctx context.Context, hc *http.Client, co
 		if r.ID == "" {
 			continue
 		}
-		inUSD := parsePerTokUSD(r.Pricing.Prompt) * 1e6
-		outUSD := parsePerTokUSD(r.Pricing.Completion) * 1e6
+		inRaw, inOK := parsePerTokUSDOK(r.Pricing.Prompt)
+		outRaw, outOK := parsePerTokUSDOK(r.Pricing.Completion)
+		// OpenRouter uses "-1" for dynamic/variable-priced meta-routers (e.g. openrouter/auto).
+		// Skip them so they are never treated as $0.00 free models.
+		if !inOK || !outOK {
+			continue
+		}
+		inUSD := inRaw * 1e6
+		outUSD := outRaw * 1e6
 		cacheRead := parsePerTokUSD(r.Pricing.InputCacheRead) * 1e6
 		cacheWrite := parsePerTokUSD(r.Pricing.InputCacheWrite) * 1e6
 		if cacheRead == 0 {
@@ -138,9 +145,21 @@ func (a openrouterAdapter) FetchCatalog(ctx context.Context, hc *http.Client, co
 }
 
 func parsePerTokUSD(s string) float64 {
-	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil || v < 0 {
+	v, ok := parsePerTokUSDOK(s)
+	if !ok {
 		return 0
 	}
 	return v
+}
+
+func parsePerTokUSDOK(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, true
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
 }

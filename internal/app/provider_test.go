@@ -1,10 +1,14 @@
 package app_test
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/axellageraldinc/xellter/internal/app"
 	"github.com/axellageraldinc/xellter/internal/config"
 	"github.com/axellageraldinc/xellter/internal/proxy"
 	"github.com/axellageraldinc/xellter/internal/rank"
@@ -133,5 +137,61 @@ func TestDuplicateProviderIDIsRefused(t *testing.T) {
 	}
 	if err := config.Normalize(cfg); err == nil {
 		t.Fatal("duplicate provider id must be refused")
+	}
+}
+
+func TestProviderTypeChangeRebuildsCatalogSource(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"data": [{
+				"id": "anthropic/claude-sonnet-4",
+				"context_length": 200000,
+				"architecture": {"modality": "text->text", "input_modalities": ["text"]},
+				"pricing": {"prompt": "0.000003", "completion": "0.000015"},
+				"supported_parameters": ["tools"]
+			}]
+		}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "xellter.yaml")
+	cfg := config.Default()
+	cfg.Server.DataDir = filepath.Join(dir, "data")
+	cfg.Server.SecretsFile = filepath.Join(dir, "secrets.env")
+	cfg.Server.AuthRecord = filepath.Join(dir, "auth.json")
+	cfg.Providers = []config.Provider{{
+		ID: "or", Type: "openai", BaseURL: srv.URL + "/api/v1", UserAgent: "test",
+	}}
+	if err := config.Save(cfgPath, cfg, nil); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	a, err := app.New(cfgPath, nil)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	defer a.Close()
+
+	if err := a.Cat.Refresh(context.Background()); err != nil {
+		t.Fatalf("initial refresh: %v", err)
+	}
+	if m := a.Cat.Snapshot().Models["or/anthropic/claude-sonnet-4"]; m == nil || !m.Free {
+		t.Fatalf("expected openai adapter to misparse string pricing as free, got %+v", m)
+	}
+
+	next := *a.Cfg()
+	next.Providers = []config.Provider{{
+		ID: "or", Type: "openrouter", BaseURL: srv.URL + "/api/v1", UserAgent: "test",
+	}}
+	if err := a.Apply(&next); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if err := a.Cat.Refresh(context.Background()); err != nil {
+		t.Fatalf("refresh after type change: %v", err)
+	}
+	m := a.Cat.Snapshot().Models["or/anthropic/claude-sonnet-4"]
+	if m == nil || m.Free || m.InUSD != 3 || m.OutUSD != 15 {
+		t.Fatalf("expected openrouter adapter after Apply, got %+v", m)
 	}
 }

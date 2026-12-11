@@ -97,22 +97,25 @@ func (a *App) providerConn(pc config.Provider) provider.Conn {
 func (d dynSource) Fetch(ctx context.Context) (*catalog.Snapshot, error) {
 	hc := &http.Client{Timeout: 30 * time.Second}
 	var named []catalog.Named
+	var keyParts []string
 	for _, pc := range d.a.Cfg().ProviderList() {
+		conn := d.a.providerConn(pc)
 		named = append(named, catalog.Named{
 			ID:      pc.ID,
 			BareIDs: pc.BareIDs,
-			Src:     providerCatalogSource{ad: provider.Get(pc.Type), hc: hc, conn: d.a.providerConn(pc)},
+			Src:     providerCatalogSource{ad: provider.Get(pc.Type), hc: hc, conn: conn},
 		})
+		keyParts = append(keyParts, fmt.Sprintf("%s:%s:%s:%s:%t:%t", pc.ID, pc.Type, pc.BaseURL, pc.UserAgent, pc.BareIDs, conn.APIKey != ""))
 	}
-	return d.a.merge(named).Fetch(ctx)
+	return d.a.merge(named, keyParts).Fetch(ctx)
 }
 
-func (a *App) merge(named []catalog.Named) catalog.Source {
+func (a *App) merge(named []catalog.Named, keyParts []string) catalog.Source {
 	a.mergeMu.Lock()
 	defer a.mergeMu.Unlock()
 	key := ""
-	for _, n := range named {
-		key += fmt.Sprintf("%s:%t,", n.ID, n.BareIDs)
+	for _, p := range keyParts {
+		key += p + ","
 	}
 	if a.mergeSrc == nil || a.mergeKey != key {
 		a.mergeSrc, a.mergeKey = catalog.Merge(named...), key
@@ -194,13 +197,13 @@ func (a *App) Apply(c *config.Config) error {
 
 func (a *App) activate(c *config.Config) {
 	old := a.cfg.Swap(c)
-	if old != nil && !reflect.DeepEqual(old.LocalModels, c.LocalModels) {
-		// a local model added or removed shows up now, not at the next scheduled refresh
-		go func() { _ = a.Cat.Refresh(context.Background()) }()
-	}
 	a.Pool.Reload(c, config.LoadSecrets(c.Server.SecretsFile), a.St)
 	a.Px.SetConfig(c)
 	a.Rt.SetConfig(c)
+	if old != nil && (!reflect.DeepEqual(old.LocalModels, c.LocalModels) || !reflect.DeepEqual(old.Providers, c.Providers)) {
+		// a local model or provider change shows up now, not at the next scheduled refresh
+		go func() { _ = a.Cat.Refresh(context.Background()) }()
+	}
 	go a.ProbeKeys(context.Background())
 }
 
