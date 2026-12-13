@@ -240,6 +240,7 @@ export type CatalogRow = {
   effort_levels?: string[]
   effort_toggle?: boolean
   effort_refused?: string[]
+  protocols?: string[]
 }
 
 export type Saving = {

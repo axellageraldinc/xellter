@@ -1039,6 +1039,7 @@ type catalogRow struct {
 	EffortLevels  []string `json:"effort_levels,omitempty"`
 	EffortToggle  bool     `json:"effort_toggle,omitempty"`
 	EffortRefused []string `json:"effort_refused,omitempty"`
+	Protocols     []string `json:"protocols,omitempty"`
 }
 
 func (h *Handler) catalogModels(w http.ResponseWriter, r *http.Request) {
@@ -1080,6 +1081,7 @@ func (h *Handler) catalogModels(w http.ResponseWriter, r *http.Request) {
 			HasCacheWrite: m.CacheWriteUSD > 0, Lines: m.Lines, SunsetAt: m.SunsetAt,
 			Reasoning: m.Reasoning, EffortLevels: m.EffortLevels, EffortToggle: m.EffortToggle,
 			EffortRefused: sortedLevels(refused[id]), Provider: providerOf(m),
+			Protocols: normalizedProtocols(m),
 		}
 		if cl != nil {
 			row.Billing, row.Callable = h.billingOf(cl, m, snap, now)
@@ -1097,6 +1099,20 @@ func (h *Handler) catalogModels(w http.ResponseWriter, r *http.Request) {
 // catalogCategory reports whether a model can serve a preset category.
 func catalogCategory(m *catalog.Model, category string) bool {
 	return m.Endpoint == category
+}
+
+func normalizedProtocols(m *catalog.Model) []string {
+	if len(m.Protocols) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m.Protocols))
+	for _, p := range m.Protocols {
+		n := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(p)), "-", "_")
+		if n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // categoryOrEndpoint falls back to the model's own endpoint when no category

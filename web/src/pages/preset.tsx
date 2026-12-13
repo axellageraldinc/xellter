@@ -534,6 +534,7 @@ function ModelPicker({
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   {m.callable && <BillingBadge billing={m.billing} />}
                                   {!m.callable && <Badge tone="danger">no key may call it</Badge>}
+                                  <ProtocolBadge m={m} />
                                   <EffortBadge m={m} />
                                   <span className="tabular ml-auto text-text-muted">
                                     {priceLine(m)}
@@ -714,6 +715,25 @@ function matchThinking(m: CatalogRow, f: string): boolean {
 const tok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(n)}`)
 
 const effortShort: Record<string, string> = { none: 'none', minimal: 'min', low: 'low', medium: 'med', high: 'high', xhigh: 'xhigh', max: 'max' }
+
+const anthropicProtos = new Set(['anthropic_messages', 'anthropic', 'messages'])
+
+/**
+ * ProtocolBadge flags chat models that do not accept Anthropic /v1/messages (Claude Code).
+ * Models that support it (or publish no protocol list) stay quiet.
+ */
+function ProtocolBadge({ m }: { m: CatalogRow }) {
+  if (m.endpoint !== 'chat' || !m.protocols || m.protocols.length === 0) return null
+  if (m.protocols.some((p) => anthropicProtos.has(p))) return null
+  return (
+    <Badge
+      tone="warning"
+      title={`Does not accept /v1/messages (Claude Code). Supports: ${m.protocols.join(', ')}.`}
+    >
+      no /v1/messages
+    </Badge>
+  )
+}
 
 /**
  * EffortBadge says whether a model reasons and which efforts it takes. The catalog's levels are a hint, not a
