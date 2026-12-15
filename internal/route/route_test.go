@@ -262,14 +262,38 @@ func TestEvictionOverridesSessionPin(t *testing.T) {
 	}
 }
 
-// When every model of a preset is out, the router says so instead of trying a cooling model.
-func TestAllEvictedReportsAnError(t *testing.T) {
-	r, cl := setup("a")
+// When the last model of a preset hits the error limit, every model in the preset is put back into the pool
+// to start over instead of leaving the preset with nothing to serve.
+func TestAllEvictedResetsPresetPool(t *testing.T) {
+	// Single-model preset: 3 errors reset the record and keep the model routable.
+	r1, cl1 := setup("a")
 	for range 3 {
-		r.Failed(cl.Name, "text", "a", t0)
+		r1.Failed(cl1.Name, "text", "a", t0)
 	}
-	if _, err := r.Plan(cl, "text", "s", "/v1/chat/completions", t0.Add(time.Minute)); err == nil {
-		t.Fatal("a preset with every model evicted must fail with a reason")
+	if len(r1.Evictions(cl1.Name, "text", t0.Add(time.Minute))) != 0 {
+		t.Fatal("single-model preset must not stay evicted")
+	}
+	p1, err := r1.Plan(cl1, "text", "s", "/v1/chat/completions", t0.Add(time.Minute))
+	if err != nil || p1.Model != "a" {
+		t.Fatalf("expected single model to remain routable after reset, got p=%+v err=%v", p1, err)
+	}
+
+	// Multi-model preset: evicting the last remaining model puts all models back in service.
+	r2, cl2 := setup("a", "b")
+	for range 3 {
+		r2.Failed(cl2.Name, "text", "a", t0)
+	}
+	if !r2.evicted(cl2.Name, "text", "a", t0.Add(time.Minute)) {
+		t.Fatal("a should be evicted while b is still in service")
+	}
+	for range 3 {
+		r2.Failed(cl2.Name, "text", "b", t0)
+	}
+	if ev := r2.Evictions(cl2.Name, "text", t0.Add(time.Minute)); len(ev) != 0 {
+		t.Fatalf("evicting the last model must reset all evictions in the preset, got %v", ev)
+	}
+	if _, err := r2.Plan(cl2, "text", "s", "/v1/chat/completions", t0.Add(time.Minute)); err != nil {
+		t.Fatalf("preset must remain routable after resetting pool: %v", err)
 	}
 }
 

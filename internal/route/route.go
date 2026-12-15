@@ -268,7 +268,15 @@ func (r *Router) PlanEffort(cl *config.Client, requested, session, path string, 
 	}
 	order = r.serveContext(order, snap, bodyTokens, pinned)
 	if len(order) == 0 {
-		return nil, &Error{503, "all_evicted", fmt.Sprintf("every model of preset %q is cooling down after errors", requested), 60 * time.Second}
+		// Every model in the preset is cooling down: put them all back and start over.
+		r.smu.Lock()
+		r.resetPresetLocked(cl.Name, requested)
+		r.smu.Unlock()
+		order = r.order(cl, rk, session, now)
+		order = r.serveContext(order, snap, bodyTokens, pinned)
+		if len(order) == 0 {
+			return nil, &Error{503, "all_evicted", fmt.Sprintf("every model of preset %q is cooling down after errors", requested), 60 * time.Second}
+		}
 	}
 	p.Model = order[0]
 	// Sticky first, then the rest of the ring. A retriable failure retries the same model once before the
@@ -621,6 +629,12 @@ func (r *Router) FailedWhy(client, preset, model, why string, now time.Time) boo
 	}
 	e.fails = append(keep, now)
 	if len(e.fails) >= cfg.Routing.EvictErrors {
+		// Never leave a preset with zero models: if this was the last one in service, put all models
+		// back into the pool and start over.
+		if r.inServiceLocked(client, preset, model, now) == 0 {
+			r.resetPresetLocked(client, preset)
+			return false
+		}
 		e.until = now.Add(time.Duration(cfg.Routing.EvictCooldownMin) * time.Minute)
 		e.fails = nil
 		e.replaced = true
@@ -634,6 +648,22 @@ func (r *Router) FailedWhy(client, preset, model, why string, now time.Time) boo
 		return true
 	}
 	return false
+}
+
+// resetPresetLocked puts every model of one preset back into service to start over. smu is held.
+func (r *Router) resetPresetLocked(client, preset string) {
+	prefix := evictKey(client, preset, "")
+	for k := range r.evict {
+		if len(k) > len(prefix) && k[:len(prefix)] == prefix {
+			delete(r.evict, k)
+		}
+	}
+	for k := range r.health {
+		if len(k) > len(prefix) && k[:len(prefix)] == prefix {
+			delete(r.health, k)
+		}
+	}
+	r.healthVer++
 }
 
 // Succeeded clears the failure record of a model in a preset: three errors in a row, not three ever.
