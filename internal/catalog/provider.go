@@ -86,9 +86,6 @@ func qualifySnapshot(provider string, bare bool, s *Snapshot) *Snapshot {
 		if mc.UpstreamModel == "" {
 			mc.UpstreamModel = id
 		}
-		if !mc.Free && mc.InUSD == 0 && mc.OutUSD == 0 && !mc.HasPaidLines() {
-			mc.Free = true
-		}
 		if !bare {
 			mc.ID = provider + "/" + id
 			if mc.FreeSibling != "" && !strings.HasPrefix(mc.FreeSibling, provider+"/") {

@@ -536,6 +536,9 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, cl *config.Client)
 	// Models that refused the request with a 4xx. It says nothing about the model until another model answers
 	// the same request: then it was the model that refused (ADR 0046).
 	var refused []string
+	attempted := map[string]bool{}
+	reserveReason := map[string]string{}
+	var reserveOrder []string
 	for ai, at := range plan.Attempts {
 		if dead[at.Model.ID] {
 			continue
@@ -565,9 +568,14 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, cl *config.Client)
 			// already validated and counted for this request.
 			if try == 1 {
 				if why := at.Key.Reserve(at.Model, snap, s.Now()); why != "" {
+					if _, seen := reserveReason[at.Model.ID]; !seen {
+						reserveOrder = append(reserveOrder, at.Model.ID)
+					}
+					reserveReason[at.Model.ID] = why
 					break // this key cannot take it; the model's next key is the next attempt
 				}
 			}
+			attempted[at.Model.ID] = true
 			attempts++
 			sent := at.Model.WireID()
 			payload, err := body.encodeWith(sent, streamUsage, drop)
@@ -705,6 +713,17 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, cl *config.Client)
 		held = nil
 		s.relay(w, r, cl, plan, h.at, h.res, h.row, body, isStream, start, snap)
 		return
+	}
+	if plan.Preset != "" {
+		for _, m := range reserveOrder {
+			if attempted[m] {
+				continue
+			}
+			if s.rt.FailedWhy(cl.Name, plan.Preset, m, reserveReason[m], s.Now()) {
+				s.rt.Forget(cl.Name, plan.Preset, session)
+				s.Logf("%s/%s evicted from preset %s", cl.Name, m, plan.Preset)
+			}
+		}
 	}
 	s.Failed.Add(1)
 	if last != nil && last.body != nil { // relay the upstream's own error

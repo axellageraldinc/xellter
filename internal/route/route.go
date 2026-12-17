@@ -298,6 +298,78 @@ func (r *Router) PlanEffort(cl *config.Client, requested, session, path string, 
 	if len(p.Attempts) > 0 {
 		p.Model = p.Attempts[0].Model.ID
 	}
+	if len(p.Attempts) == 0 && p.Preset != "" && rk != nil {
+		r.smu.Lock()
+		hadEvictions := false
+		prefix := evictKey(cl.Name, p.Preset, "")
+		for k, e := range r.evict {
+			if len(k) > len(prefix) && k[:len(prefix)] == prefix && now.Before(e.until) {
+				hadEvictions = true
+				break
+			}
+		}
+		if hadEvictions {
+			r.resetPresetLocked(cl.Name, p.Preset)
+		}
+		r.smu.Unlock()
+		if hadEvictions {
+			order = r.order(cl, rk, session, now)
+			order = r.serveContext(order, snap, bodyTokens, pinned)
+			reasons = map[string]int{}
+			for _, id := range order {
+				m := snap.Models[id]
+				if m == nil {
+					continue
+				}
+				if proto != "" && !provider.SupportsProtocol(m, proto) {
+					reasons["protocol "+string(proto)+" unsupported"]++
+					continue
+				}
+				for _, k := range r.keysFor(cl, m, snap, now, reasons) {
+					p.Attempts = append(p.Attempts, Attempt{Model: m, Key: k})
+				}
+			}
+			if len(p.Attempts) > 0 {
+				p.Model = p.Attempts[0].Model.ID
+			}
+		}
+	}
+	if len(p.Attempts) == 0 && p.Preset != "" && rk != nil {
+		r.smu.Lock()
+		hadEvictions := false
+		prefix := evictKey(cl.Name, p.Preset, "")
+		for k, e := range r.evict {
+			if len(k) > len(prefix) && k[:len(prefix)] == prefix && now.Before(e.until) {
+				hadEvictions = true
+				break
+			}
+		}
+		if hadEvictions {
+			r.resetPresetLocked(cl.Name, p.Preset)
+		}
+		r.smu.Unlock()
+		if hadEvictions {
+			order = r.order(cl, rk, session, now)
+			order = r.serveContext(order, snap, bodyTokens, pinned)
+			reasons = map[string]int{}
+			for _, id := range order {
+				m := snap.Models[id]
+				if m == nil {
+					continue
+				}
+				if proto != "" && !provider.SupportsProtocol(m, proto) {
+					reasons["protocol "+string(proto)+" unsupported"]++
+					continue
+				}
+				for _, k := range r.keysFor(cl, m, snap, now, reasons) {
+					p.Attempts = append(p.Attempts, Attempt{Model: m, Key: k})
+				}
+			}
+			if len(p.Attempts) > 0 {
+				p.Model = p.Attempts[0].Model.ID
+			}
+		}
+	}
 	if len(p.Attempts) == 0 {
 		return nil, noCapacity(r, cl, snap, now, reasons)
 	}

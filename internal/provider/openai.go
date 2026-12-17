@@ -210,7 +210,7 @@ func (a openaiAdapter) FetchCatalog(ctx context.Context, hc *http.Client, conn C
 				m.Reasoning = p.reasoning
 			}
 		}
-		if !m.Free && m.InUSD == 0 && m.OutUSD == 0 && !m.HasPaidLines() {
+		if r.Pricing != nil && !m.Free && m.InUSD == 0 && m.OutUSD == 0 && !m.HasPaidLines() {
 			m.Free = true
 		}
 		snap.Models[m.ID] = m
