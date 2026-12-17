@@ -356,6 +356,8 @@ function ModelPicker({
   const [sort, setSort] = React.useState('default')
   const [billingF, setBillingF] = React.useState('all')
   const [thinkF, setThinkF] = React.useState('all')
+  const [providerF, setProviderF] = React.useState('all')
+  const [compatF, setCompatF] = React.useState<string[]>([])
   const [open, setOpen] = React.useState<Record<string, boolean>>({})
   const toast = useToast()
 
@@ -381,7 +383,8 @@ function ModelPicker({
         !(m.owner || '').toLowerCase().includes(q)
       )
         continue
-      if (!matchBilling(m, billingF) || !matchThinking(m, thinkF)) continue
+      if (!matchBilling(m, billingF) || !matchThinking(m, thinkF) || !matchProvider(m, providerF) || !matchCompat(m, compatF))
+        continue
       const list = map.get(m.owner || 'other') ?? []
       list.push(m)
       map.set(m.owner || 'other', list)
@@ -391,8 +394,18 @@ function ModelPicker({
     const out = [...map.entries()]
     // With a sort on, the family holding the best-placed model comes first.
     return cmp ? out.sort((a, b) => cmp(a[1][0], b[1][0]) || a[0].localeCompare(b[0])) : out.sort((a, b) => a[0].localeCompare(b[0]))
-  }, [rows, query, sort, billingF, thinkF])
-  const filtering = billingF !== 'all' || thinkF !== 'all' || query !== ''
+  }, [rows, query, sort, billingF, thinkF, providerF, compatF])
+
+  const providerOptions = React.useMemo(() => {
+    const set = new Set<string>()
+    for (const m of rows ?? []) {
+      if (m.provider) set.add(m.provider)
+    }
+    return [...set].sort()
+  }, [rows])
+
+  const filtering =
+    billingF !== 'all' || thinkF !== 'all' || providerF !== 'all' || compatF.length > 0 || query !== ''
 
   const visible = React.useMemo(() => families.flatMap(([, list]) => list), [families])
   const toggle = (id: string, on: boolean) => setMany([id], on)
@@ -418,10 +431,41 @@ function ModelPicker({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
             <PickSelect label="Sort" value={sort} onChange={setSort} options={SORTS} />
             <PickSelect label="Billing" value={billingF} onChange={setBillingF} options={BILLING_FILTERS} />
             <PickSelect label="Thinking" value={thinkF} onChange={setThinkF} options={THINK_FILTERS} />
+            <PickSelect label="Provider" value={providerF} onChange={setProviderF} options={providerOptions.map((p) => ({ value: p, label: p }))} />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-text-muted font-medium">Works with:</span>
+            {['claude-code', 'codex', 'open-code'].map((key) => {
+              const on = compatF.includes(key)
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    if (on) setCompatF(compatF.filter((c) => c !== key))
+                    else setCompatF([...compatF, key])
+                  }}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-left text-text transition-colors',
+                    on ? 'bg-primary text-primary-text border-primary' : 'border-border hover:border-border-strong',
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    onChange={() => {}}
+                    readOnly
+                    className="size-3 shrink-0 accent-primary"
+                  />
+                  <span>{COMPAT_LABELS[key]}</span>
+                </button>
+              )
+            })}
           </div>
 
           {rows && families.length > 0 && (
@@ -651,6 +695,12 @@ const THINK_FILTERS = [
   ...['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((l) => ({ value: `e:${l}`, label: `Effort: ${l}` })),
 ]
 
+const COMPAT_LABELS: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex CLI',
+  'open-code': 'Open Code',
+}
+
 function PickSelect({
   label,
   value,
@@ -709,6 +759,25 @@ function matchThinking(m: CatalogRow, f: string): boolean {
   if (f === 'on') return thinks
   const l = f.slice(2)
   return levels.includes(l) || (l === 'none' && !!m.effort_toggle)
+}
+
+/** matchProvider keeps models whose provider equals the selected filter ('all' = everything). */
+function matchProvider(m: CatalogRow, f: string): boolean {
+  if (f === 'all') return true
+  return m.provider === f
+}
+
+/** matchCompat keeps models compatible with any of the selected harnesses (OR across selections). */
+function matchCompat(m: CatalogRow, f: string[]): boolean {
+  if (f.length === 0) return true
+  const supportsAnthropic = m.protocols?.some((p) => anthropicProtos.has(p)) ?? false
+  const supportsOpenAI = m.endpoint === 'chat'
+  const byKey: Record<string, boolean> = {
+    'claude-code': supportsAnthropic,
+    codex: supportsOpenAI,
+    'open-code': supportsOpenAI,
+  }
+  return f.some((k) => byKey[k])
 }
 
 /** tok is a token count read at a glance: 540, 3.2k. */

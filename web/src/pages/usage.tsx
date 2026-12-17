@@ -777,12 +777,12 @@ function ModelPicker({ options, onPick }: { options: PickerModel[]; onPick: (id:
                     aria-selected={i === hot}
                     onMouseEnter={() => setHot(i)}
                     onClick={() => pick(m.id)}
-                    className={`flex w-full items-baseline justify-between gap-3 px-3 py-1.5 text-left text-sm ${
+                    className={`flex w-full flex-col gap-1 px-3 py-1.5 text-left text-sm ${
                       i === hot ? 'bg-surface-hover' : ''
                     }`}
                   >
-                    <span className="mono truncate">{m.id}</span>
-                    <span className="shrink-0 text-xs text-text-muted">{priceHint(m)}</span>
+                    <span className="mono">{m.id}</span>
+                    <span className="text-xs text-text-muted">{priceHint(m)}</span>
                   </button>
                 )
               })}

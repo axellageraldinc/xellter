@@ -571,6 +571,140 @@ console.log(msg.content);`
           </div>
         </section>
 
+        {/* Section 1.5: Installing xellter (OS-specific) */}
+        <section id="install" className="scroll-mt-6 space-y-3">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-text">Install xellter</h2>
+            <p className="mt-0.5 text-sm text-text-muted">
+              Pick your operating system for download and setup instructions.
+            </p>
+          </div>
+
+          <Card>
+            <CardContent className="pt-5">
+              <Tabs defaultValue="linux">
+                <div className="scroll-thin overflow-x-auto pb-1">
+                  <TabsList className="w-max">
+                    <TabsTrigger value="linux">Linux</TabsTrigger>
+                    <TabsTrigger value="macos">macOS</TabsTrigger>
+                    <TabsTrigger value="windows">Windows 11</TabsTrigger>
+                  </TabsList>
+                </div>
+
+                {/* Linux */}
+                <TabsContent value="linux" className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="primary">systemd</Badge>
+                    <Badge tone="neutral">amd64 / arm64</Badge>
+                    <span className="text-xs text-text-muted">
+                      xellter is a single Go binary. Download it, place it on <code className="mono">/usr/local/bin</code>,
+                      and run it as a systemd service.
+                    </span>
+                  </div>
+                  <CodeBlock
+                    label="shell"
+                    lang="bash"
+                    code={`# Download the latest release
+curl -fsSL https://github.com/wongjava/xellter/releases/latest/download/xellter-linux-amd64 -o /tmp/xellter
+sudo install -m 0755 /tmp/xellter /usr/local/bin/xellter
+
+# Create a config file
+sudo tee /etc/xellter.yaml > /dev/null <<'EOF'
+data_dir: /var/lib/xellter
+listen: ":8480"
+EOF
+
+# Create a systemd service
+sudo tee /etc/systemd/system/xellter.service > /dev/null <<'EOF'
+[Unit]
+Description=xellter gateway
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/xellter -c /etc/xellter.yaml
+Restart=on-failure
+User=xellter
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Enable and start
+sudo systemctl daemon-reload
+sudo systemctl enable --now xellter
+sudo systemctl status xellter`}
+                  />
+                  <p className="text-xs text-text-muted">
+                    After install, open <code className="mono">http://127.0.0.1:8480</code> (or your public domain) to
+                    configure providers and clients through the web panel.
+                  </p>
+                </TabsContent>
+
+                {/* macOS */}
+                <TabsContent value="macos" className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="primary">Homebrew / manual</Badge>
+                    <Badge tone="neutral">Intel / Apple Silicon</Badge>
+                    <span className="text-xs text-text-muted">
+                      Run xellter directly or via Homebrew. For background operation, use launchd or simply keep the
+                      terminal session open.
+                    </span>
+                  </div>
+                  <CodeBlock
+                    label="shell"
+                    lang="bash"
+                    code={`# Option A: Homebrew (if a tap is available)
+brew install wongjava/tap/xellter
+
+# Option B: manual download
+curl -fsSL https://github.com/wongjava/xellter/releases/latest/download/xellter-darwin-amd64 -o /usr/local/bin/xellter
+chmod +x /usr/local/bin/xellter
+
+# Run it
+xellter -c ~/xellter.yaml`}
+                  />
+                  <p className="text-xs text-text-muted">
+                    To keep xellter running in the background, create a launchd plist at{' '}
+                    <code className="mono">~/Library/LaunchAgents/com.wongjava.xellter.plist</code> or run it inside a
+                    terminal multiplexer (tmux / screen). Then open{' '}
+                    <code className="mono">http://127.0.0.1:8480</code> to configure providers and clients.
+                  </p>
+                </TabsContent>
+
+                {/* Windows 11 */}
+                <TabsContent value="windows" className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="primary">WSL2 / PowerShell</Badge>
+                    <Badge tone="neutral">amd64</Badge>
+                    <span className="text-xs text-text-muted">
+                      The simplest path on Windows 11 is WSL2 (Windows Subsystem for Linux), which lets you run the
+                      Linux binary natively. A direct Windows build is also available.
+                    </span>
+                  </div>
+                  <CodeBlock
+                    label="PowerShell (admin)"
+                    lang="powershell"
+                    code={`# Option A: via WSL2 (recommended)
+wsl --install
+wsl --distribution Ubuntu
+# Inside WSL, follow the Linux steps above
+
+# Option B: direct Windows binary
+Invoke-WebRequest -Uri "https://github.com/wongjava/xellter/releases/latest/download/xellter-windows-amd64.exe" -OutFile "$env:USERPROFILE\\xellter.exe"
+& "$env:USERPROFILE\\xellter.exe" -c "$env:USERPROFILE\\xellter.yaml"`}
+                  />
+                  <p className="text-xs text-text-muted">
+                    After starting xellter, open <code className="mono">http://127.0.0.1:8480</code> in your browser to
+                    configure providers and clients through the web panel. If you use WSL2, the gateway is reachable
+                    from Windows at <code className="mono">http://localhost:8480</code> or your WSL IP address.
+                  </p>
+                </TabsContent>
+              </Tabs>
+            </CardContent>
+          </Card>
+        </section>
+
         {/* Section 2: Coding Harnesses */}
         <section id="harnesses" className="scroll-mt-6 space-y-3">
           <div>

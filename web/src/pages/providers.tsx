@@ -32,7 +32,7 @@ type ProviderMeta = {
 const PROVIDER_META: Record<string, ProviderMeta> = {
   openai: {
     label: 'OpenAI-compatible',
-    badge: 'OpenAI-compat',
+    badge: 'OpenAI-compatible',
     summary:
       'Bearer auth with /v1/models, /v1/chat/completions, /v1/responses, /v1/systemone, and media endpoints. Works with most OpenAI-compatible APIs.',
     defaultUrl: 'https://api.openai.com',
