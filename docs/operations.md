@@ -86,7 +86,7 @@ the service.
 database with no requests in it while the marker says there was one, it says so in the log:
 
 ```
-xellter: the request log in /home/wongjava/apps/xellter/data is empty but the database existed
+xellter: the request log in /var/lib/xellter/data is empty but the database existed
 since 2026-10-27T15:51:36Z: the history was lost (the database file was deleted or replaced)
 ```
 

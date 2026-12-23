@@ -8,7 +8,7 @@
 ## Context
 
 A client that sends no session header, `prompt_cache_key` or `user` was identified by a hash of the
-first 600 bytes of its `messages`. For an agent whose system prompt is longer than that (Polifin's is),
+first 600 bytes of its `messages`. For an agent whose system prompt is longer than that,
 every conversation, side call and job of the agent hashed to the same value. In four days of traffic one
 client had a single "session" of 87 requests with prompts from 11k to 150k tokens, all on one model.
 

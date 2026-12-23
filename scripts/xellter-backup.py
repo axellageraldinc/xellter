@@ -22,6 +22,7 @@ from pathlib import Path
 
 
 def main() -> int:
+    os.umask(0o077)
     if len(sys.argv) < 2:
         print(__doc__)
         return 2
@@ -62,12 +63,19 @@ def main() -> int:
         shutil.copy2(cfg, out / f"{stamp}-xellter.yaml")
         os.chmod(out / f"{stamp}-xellter.yaml", 0o600)
 
-    # Keep the last few copies.
+    # Keep the last few copies (DB + matching sidecar files, plus prune orphaned sidecars).
     copies = sorted(out.glob("xellter-*.db"))
+    kept = copies[-keep:] if keep > 0 else []
+    kept_stamps = {p.stem.removeprefix("xellter-") for p in kept}
     for old in copies[:-keep] if keep > 0 else copies:
         old.unlink(missing_ok=True)
-        for extra in out.glob(old.name.replace(".db", "-*")):
+        stamp_old = old.stem.removeprefix("xellter-")
+        for extra in out.glob(f"{stamp_old}-*"):
             extra.unlink(missing_ok=True)
+    for sidecar in list(out.glob("*-secrets.env")) + list(out.glob("*-xellter.yaml")):
+        sc_stamp = sidecar.name.rsplit("-", 1)[0]
+        if sc_stamp not in kept_stamps:
+            sidecar.unlink(missing_ok=True)
 
     print(f"backup written to {target} ({target.stat().st_size} bytes)")
     return 0

@@ -7,7 +7,7 @@
 4. **Protocol handling (Option A)** — pass-through with native protocol capability filtering (no lossy cross-protocol translation).
 5. **Canonical currency & timezone** — normalize internal pricing, ranking, and SQLite cost storage to **USD**; configurable display currency (`USD` default, `IDR` optional) and browser-local timezone in UI.
 6. **Phase 1 provider adapters** — `openai`, `openrouter`, `anthropic`, `gemini`, `typesafe`, `kenari`.
-7. **Downstream adjustments** — update `aixell/data/providers/xellter.js`, Hermes `default` & `polifin` configs, `xellter.yaml`, and `~/infra/REGISTRY.md` (skip `anxell`). Never restart services without owner permission.
+7. **Downstream adjustments** — update downstream client adapters, agent gateway configs, and `xellter.yaml`. Never restart services without owner permission.
 
 ---
 
@@ -54,6 +54,6 @@
 - Verify with `./scripts/ci.sh` (web build + gofmt + go vet + full Go test suite).
 
 ### Phase 5: Downstream Apps, Config & Docs
-- Update `~/apps/aixell/data/providers/xellter.js` for USD pricing and remove dropped `/v1/usage` & `/v1/account/*` calls.
-- Update Hermes `default` and `polifin` configs (`provider: xellter`, `XELLTER_KEY`) and sync via `scripts/sync-hermes-profile.py`.
-- Migrate `~/apps/xellter/xellter.yaml`, update `~/infra/REGISTRY.md`, run secret scan, and ask owner before restarting live services.
+- Update downstream client provider adapters for USD pricing and remove dropped `/v1/usage` & `/v1/account/*` calls.
+- Update agent gateway configs (`provider: xellter`, `XELLTER_KEY`).
+- Migrate `xellter.yaml`, run secret scan, and verify before restarting live services.
